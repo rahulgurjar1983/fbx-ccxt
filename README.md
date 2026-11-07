@@ -23,7 +23,7 @@ PyYAML==6.0.3`; see fbx-common spec 2).
 <!-- [[[cog import repodocs; cog.out(repodocs.diagrams()) ]]] -->
 ### System Context View: fbx-ccxt
 
-Who uses fbx-ccxt and what it talks to
+Who uses fbx-ccxt, what it talks to, and who builds it
 
 ```mermaid
 graph LR
@@ -34,19 +34,31 @@ graph LR
 
     1["<div style='font-weight: bold'>Market maker</div><div style='font-size: 70%; margin-top: 0px'>[Person]</div><div style='font-size: 80%; margin-top:10px'>Quotes on the FBX exchange<br />from its own machine</div>"]
     style 1 fill:#ffffff,stroke:#444444,color:#444444
+    2["<div style='font-weight: bold'>Owner</div><div style='font-size: 70%; margin-top: 0px'>[Person]</div><div style='font-size: 80%; margin-top:10px'>Rahul: sets direction,<br />approves specs, reviews each<br />milestone</div>"]
+    style 2 fill:#ffffff,stroke:#444444,color:#444444
+    3["<div style='font-weight: bold'>Builder</div><div style='font-size: 70%; margin-top: 0px'>[Person]</div><div style='font-size: 80%; margin-top:10px'>Claude Code: writes the<br />specs, tests and code, and<br />runs the checks</div>"]
+    style 3 fill:#ffffff,stroke:#444444,color:#444444
+    4["<div style='font-weight: bold'>Reviewer</div><div style='font-size: 70%; margin-top: 0px'>[Person]</div><div style='font-size: 80%; margin-top:10px'>Codex or DeepSeek: reviews<br />every push adversarially,<br />read-only</div>"]
+    style 4 fill:#ffffff,stroke:#444444,color:#444444
     5["<div style='font-weight: bold'>fbx-exchange</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>The batch auction exchange<br />and its signed REST API</div>"]
     style 5 fill:#eeeeee,stroke:#a6a6a6,color:#444444
     6["<div style='font-weight: bold'>ccxt</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>The open-source trading<br />library this package plugs<br />into</div>"]
     style 6 fill:#eeeeee,stroke:#a6a6a6,color:#444444
+    7["<div style='font-weight: bold'>PyPI</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>Where makers install the<br />package from</div>"]
+    style 7 fill:#eeeeee,stroke:#a6a6a6,color:#444444
     8["<div style='font-weight: bold'>GitHub</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>Hosts the repo, its pull<br />requests and CI</div>"]
     style 8 fill:#eeeeee,stroke:#a6a6a6,color:#444444
     9["<div style='font-weight: bold'>fbx-ccxt</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>The ccxt package for the FBX<br />exchange (milestone 3,<br />2026-12-05)</div>"]
     style 9 fill:#ffffff,stroke:#444444,color:#444444
 
-    1-. "<div>Runs, or writes its own on<br />the package</div><div style='font-size: 70%'></div>" .->9
-    9-. "<div>Extends</div><div style='font-size: 70%'></div>" .->6
+    1-. "<div>Runs, or writes its own on<br />the package</div><div style='font-size: 70%'>[Python]</div>" .->9
+    1-. "<div>Installs the package from</div><div style='font-size: 70%'>[pip]</div>" .->7
+    9-. "<div>Extends</div><div style='font-size: 70%'>[Python class]</div>" .->6
     9-. "<div>Sends signed requests</div><div style='font-size: 70%'>[HTTPS]</div>" .->5
-    8-. "<div>Runs on each push</div><div style='font-size: 70%'></div>" .->9
+    3-. "<div>Pushes branches and opens<br />draft pull requests</div><div style='font-size: 70%'>[git, gh]</div>" .->8
+    4-. "<div>Reads each push and reports<br />findings</div><div style='font-size: 70%'>[read-only]</div>" .->8
+    2-. "<div>Reviews milestones, steers<br />through the Claude Doc</div><div style='font-size: 70%'>[web]</div>" .->8
+    8-. "<div>Runs on each push</div><div style='font-size: 70%'>[GitHub Actions]</div>" .->9
 
   end
 ```
@@ -82,11 +94,43 @@ graph LR
       style 12 fill:#ffffff,stroke:#444444,color:#444444
     end
 
-    1-. "<div>Runs, or writes its own on<br />the package</div><div style='font-size: 70%'></div>" .->11
-    11-. "<div>Places, modifies and cancels<br />through</div><div style='font-size: 70%'></div>" .->10
-    10-. "<div>Extends</div><div style='font-size: 70%'></div>" .->6
+    1-. "<div>Runs, or writes its own on<br />the package</div><div style='font-size: 70%'>[Python]</div>" .->11
+    11-. "<div>Places, modifies and cancels<br />through</div><div style='font-size: 70%'>[Python]</div>" .->10
+    10-. "<div>Extends</div><div style='font-size: 70%'>[Python class]</div>" .->6
     10-. "<div>Sends signed requests</div><div style='font-size: 70%'>[HTTPS]</div>" .->5
-    8-. "<div>Runs on each push</div><div style='font-size: 70%'></div>" .->12
+    8-. "<div>Runs on each push</div><div style='font-size: 70%'>[GitHub Actions]</div>" .->12
+
+  end
+```
+
+### Dynamic View: fbx-ccxt
+
+A maker's quote, step by step
+
+```mermaid
+graph LR
+  linkStyle default fill:#ffffff
+
+  subgraph diagram ["Dynamic View: fbx-ccxt"]
+    style diagram fill:#ffffff,stroke:#ffffff
+
+    subgraph 9 ["fbx-ccxt"]
+      style 9 fill:#ffffff,stroke:#444444,color:#444444
+
+      10["<div style='font-weight: bold'>fbx-ccxt package</div><div style='font-size: 70%; margin-top: 0px'>[Container: Python]</div><div style='font-size: 80%; margin-top:10px'>A ccxt exchange class: signs<br />requests, maps orders, fills<br />and history to ccxt's types</div>"]
+      style 10 fill:#ffffff,stroke:#444444,color:#444444
+      11["<div style='font-weight: bold'>Sample maker bot</div><div style='font-size: 70%; margin-top: 0px'>[Container: Python]</div><div style='font-size: 80%; margin-top:10px'>Under 50 lines: quotes both<br />sides and pulls its quotes on<br />a clock fault</div>"]
+      style 11 fill:#ffffff,stroke:#444444,color:#444444
+    end
+
+    1["<div style='font-weight: bold'>Market maker</div><div style='font-size: 70%; margin-top: 0px'>[Person]</div><div style='font-size: 80%; margin-top:10px'>Quotes on the FBX exchange<br />from its own machine</div>"]
+    style 1 fill:#ffffff,stroke:#444444,color:#444444
+    5["<div style='font-weight: bold'>fbx-exchange</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>The batch auction exchange<br />and its signed REST API</div>"]
+    style 5 fill:#eeeeee,stroke:#a6a6a6,color:#444444
+
+    1-. "<div>1. Starts the bot</div><div style='font-size: 70%'>[Python]</div>" .->11
+    11-. "<div>2. Places a quote on each<br />side</div><div style='font-size: 70%'>[Python]</div>" .->10
+    10-. "<div>3. Signs and sends each order</div><div style='font-size: 70%'>[HTTPS]</div>" .->5
 
   end
 ```

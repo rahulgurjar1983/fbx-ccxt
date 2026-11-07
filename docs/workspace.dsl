@@ -1,4 +1,11 @@
 workspace "fbx-ccxt" "The ccxt package for the FBX exchange, and a sample market-maker bot" {
+    properties {
+        "structurizr.inspection.model.softwaresystem.documentation" "ignore"
+        "structurizr.inspection.model.softwaresystem.decisions" "ignore"
+    }
+    configuration {
+        scope softwaresystem
+    }
     model {
         maker = person "Market maker" "Quotes on the FBX exchange from its own machine"
         owner = person "Owner" "Rahul: sets direction, approves specs, reviews each milestone"
@@ -24,24 +31,31 @@ workspace "fbx-ccxt" "The ccxt package for the FBX exchange, and a sample market
             }
         }
 
-        maker -> bot "Runs, or writes its own on the package"
+        maker -> bot "Runs, or writes its own on the package" "Python"
         maker -> pypi "Installs the package from" "pip"
-        bot -> package "Places, modifies and cancels through"
-        package -> ccxtlib "Extends"
+        bot -> package "Places, modifies and cancels through" "Python"
+        package -> ccxtlib "Extends" "Python class"
         package -> exchange "Sends signed requests" "HTTPS"
         builder -> github "Pushes branches and opens draft pull requests" "git, gh"
         reviewer -> github "Reads each push and reports findings" "read-only"
         owner -> github "Reviews milestones, steers through the Claude Doc" "web"
-        github -> ci "Runs on each push"
+        github -> ci "Runs on each push" "GitHub Actions"
     }
 
     views {
-        systemContext fbxccxt "context" "Who uses fbx-ccxt and what it talks to" {
+        systemContext fbxccxt "context" "Who uses fbx-ccxt, what it talks to, and who builds it" {
             include *
+            include owner builder reviewer pypi github
             autolayout lr
         }
         container fbxccxt "containers" "What the repo will hold" {
             include *
+            autolayout lr
+        }
+        dynamic fbxccxt "quote" "A maker's quote, step by step" {
+            maker -> bot "Starts the bot"
+            bot -> package "Places a quote on each side"
+            package -> exchange "Signs and sends each order"
             autolayout lr
         }
         styles {
