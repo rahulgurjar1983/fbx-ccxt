@@ -12,7 +12,7 @@ deployed.
 ## Use it
 
 Not yet: from milestone 3, `pip install fbx-ccxt`, then use it as any ccxt exchange with an API key
-from the exchange. Until then this repo holds only its plan, below.
+from the exchange. Until then this repo holds this README and the checks that keep it current.
 
 ## How it works
 
@@ -57,7 +57,7 @@ graph LR
     3-. "<div>Pushes branches and opens<br />draft pull requests</div><div style='font-size: 70%'>[git, gh]</div>" .->8
     4-. "<div>Reads each push and reports<br />findings</div><div style='font-size: 70%'>[read-only]</div>" .->8
     2-. "<div>Reviews milestones, steers<br />through the Claude Doc</div><div style='font-size: 70%'>[web]</div>" .->8
-    8-. "<div>Runs on each push</div><div style='font-size: 70%'>[GitHub Actions]</div>" .->9
+    8-. "<div>Runs on each pull request and<br />main push</div><div style='font-size: 70%'>[GitHub Actions]</div>" .->9
 
   end
 ```
@@ -97,7 +97,7 @@ graph LR
     11-. "<div>Places, modifies and cancels<br />through</div><div style='font-size: 70%'>[Python]</div>" .->10
     10-. "<div>Extends</div><div style='font-size: 70%'>[Python class]</div>" .->6
     10-. "<div>Sends signed requests</div><div style='font-size: 70%'>[HTTPS]</div>" .->5
-    8-. "<div>Runs on each push</div><div style='font-size: 70%'>[GitHub Actions]</div>" .->12
+    8-. "<div>Runs on each pull request and<br />main push</div><div style='font-size: 70%'>[GitHub Actions]</div>" .->12
 
   end
 ```
@@ -150,11 +150,11 @@ graph LR
 
 | Who | Kind | What it is | What is expected of it |
 |---|---|---|---|
-| Market maker | Person | Quotes on the FBX exchange from its own machine | Keeps its API secret on its own machine; Pulls its quotes when the exchange reports a clock fault or a records outage |
+| Market maker | Person | Quotes on the FBX exchange from its own machine | Keeps its API secret on its own machine; Pulls its quotes on a clock fault; stops quoting when the exchange reports a records outage |
 | Owner | Person | Rahul: sets direction, approves specs, reviews each milestone | Approves each spec before it is built; Reviews the work at each milestone |
 | Builder | Person | Claude Code: writes the specs, tests and code, and runs the checks | Writes a spec for each request, then failing tests, then the code; Keeps every check green, and the README current |
 | Reviewer | Person | Codex or DeepSeek: reviews every push adversarially, read-only | Reviews every push, adversarially and read-only; Ends with READY or NOT READY |
-| fbx-ccxt package | Container | A ccxt exchange class: signs requests, maps orders, fills and history to ccxt's types | Signs every request as spec 1 part 2 says; Passes ccxt's own test suite; Never logs a secret |
+| fbx-ccxt package | Container | A ccxt exchange class: signs requests, maps orders, fills and history to ccxt's types | Signs every request as spec 1 rule 15 says (HMAC-SHA256); Passes ccxt's own test suite; Never logs a secret |
 | Sample maker bot | Container | Under 50 lines: quotes both sides and pulls its quotes on a clock fault | Stays under 50 lines; Pulls its quotes on a fault |
 | CI | Container | Checks this README on every pull request; ccxt's own test suite joins in milestone 3 | Runs every check on every pull request; Fails hard when a tool is missing |
 <!-- [[[end]]] -->
@@ -168,6 +168,7 @@ R does the work, A answers for it (one per activity), C is asked first, I is tol
 |---|---|---|---|---|
 | Quote on the exchange | Market maker, Sample maker bot, fbx-ccxt package | Market maker |  |  |
 | Build and test the package | Builder | Builder | Reviewer | Owner |
+| Review each push | Reviewer | Builder |  | Owner |
 | Check a pull request | CI | Builder |  | Reviewer |
 | Publish a release to PyPI | Builder | Owner | Reviewer | Market maker |
 <!-- [[[end]]] -->

@@ -39,7 +39,7 @@ workspace "fbx-ccxt" "The ccxt package for the FBX exchange, and a sample market
         builder -> github "Pushes branches and opens draft pull requests" "git, gh"
         reviewer -> github "Reads each push and reports findings" "read-only"
         owner -> github "Reviews milestones, steers through the Claude Doc" "web"
-        github -> ci "Runs on each push" "GitHub Actions"
+        github -> ci "Runs on each pull request and main push" "GitHub Actions"
     }
 
     views {
