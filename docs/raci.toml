@@ -1,0 +1,48 @@
+[actors.maker]
+expects = ["Keeps its API secret on its own machine", "Pulls its quotes when the exchange reports a clock fault or a records outage"]
+
+[actors.owner]
+expects = ["Approves each spec before it is built", "Reviews the work at each milestone"]
+
+[actors.builder]
+expects = ["Writes a spec for each request, then failing tests, then the code", "Keeps every check green, and the README current"]
+
+[actors.reviewer]
+expects = ["Reviews every push, adversarially and read-only", "Ends with READY or NOT READY"]
+
+[actors.package]
+expects = ["Signs every request as spec 1 part 2 says", "Passes ccxt's own test suite", "Never logs a secret"]
+
+[actors.bot]
+expects = ["Stays under 50 lines", "Pulls its quotes on a fault"]
+
+[actors.ci]
+expects = ["Runs every check on every pull request", "Fails hard when a tool is missing"]
+
+[[activity]]
+name = "Quote on the exchange"
+r = ["maker", "bot", "package"]
+a = "maker"
+c = []
+i = []
+
+[[activity]]
+name = "Build and test the package"
+r = ["builder"]
+a = "builder"
+c = ["reviewer"]
+i = ["owner"]
+
+[[activity]]
+name = "Check a pull request"
+r = ["ci"]
+a = "builder"
+c = []
+i = ["reviewer"]
+
+[[activity]]
+name = "Publish a release to PyPI"
+r = ["builder"]
+a = "owner"
+c = ["reviewer"]
+i = ["maker"]

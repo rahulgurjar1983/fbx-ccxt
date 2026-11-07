@@ -1,8 +1,138 @@
 # fbx-ccxt
 
-The Python ccxt package for the FBX exchange, and a sample market-maker bot of under 50 lines.
-A maker installs it on their own machine with `pip install fbx-ccxt`.
+## Purpose
 
-What it must do is in spec 1, rule 15:
+The Python ccxt package for the FBX exchange, and a sample market-maker bot of under 50 lines. A
+maker installs it on their own machine and trades on FBX from any ccxt bot. What it must do is in
+spec 1, rule 15:
 [fbx-exchange/specs/001-crypto-batch-demo.md](https://github.com/rahulgurjar1983/fbx-exchange/blob/main/specs/001-crypto-batch-demo.md).
-The package and its CI arrive with milestone 3 (2026-12-05), when the API it talks to exists.
+The package and its tests arrive with milestone 3 (2026-12-05), once the API it talks to is
+deployed.
+
+## Use it
+
+Not yet: from milestone 3, `pip install fbx-ccxt`, then use it as any ccxt exchange with an API key
+from the exchange. Until then this repo holds only its plan, below.
+
+## How it works
+
+The diagrams and tables below are generated from `docs/workspace.dsl` and `docs/raci.toml`; edit
+those and run `python3 check/repodocs.py gen` (it needs Docker and `pip install cogapp==3.6.0
+PyYAML==6.0.3`; see fbx-common spec 2).
+
+<!-- [[[cog import repodocs; cog.out(repodocs.diagrams()) ]]] -->
+### System Context View: fbx-ccxt
+
+Who uses fbx-ccxt and what it talks to
+
+```mermaid
+graph LR
+  linkStyle default fill:#ffffff
+
+  subgraph diagram ["System Context View: fbx-ccxt"]
+    style diagram fill:#ffffff,stroke:#ffffff
+
+    1["<div style='font-weight: bold'>Market maker</div><div style='font-size: 70%; margin-top: 0px'>[Person]</div><div style='font-size: 80%; margin-top:10px'>Quotes on the FBX exchange<br />from its own machine</div>"]
+    style 1 fill:#ffffff,stroke:#444444,color:#444444
+    5["<div style='font-weight: bold'>fbx-exchange</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>The batch auction exchange<br />and its signed REST API</div>"]
+    style 5 fill:#eeeeee,stroke:#a6a6a6,color:#444444
+    6["<div style='font-weight: bold'>ccxt</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>The open-source trading<br />library this package plugs<br />into</div>"]
+    style 6 fill:#eeeeee,stroke:#a6a6a6,color:#444444
+    8["<div style='font-weight: bold'>GitHub</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>Hosts the repo, its pull<br />requests and CI</div>"]
+    style 8 fill:#eeeeee,stroke:#a6a6a6,color:#444444
+    9["<div style='font-weight: bold'>fbx-ccxt</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>The ccxt package for the FBX<br />exchange (milestone 3,<br />2026-12-05)</div>"]
+    style 9 fill:#ffffff,stroke:#444444,color:#444444
+
+    1-. "<div>Runs, or writes its own on<br />the package</div><div style='font-size: 70%'></div>" .->9
+    9-. "<div>Extends</div><div style='font-size: 70%'></div>" .->6
+    9-. "<div>Sends signed requests</div><div style='font-size: 70%'>[HTTPS]</div>" .->5
+    8-. "<div>Runs on each push</div><div style='font-size: 70%'></div>" .->9
+
+  end
+```
+
+### Container View: fbx-ccxt
+
+What the repo will hold
+
+```mermaid
+graph LR
+  linkStyle default fill:#ffffff
+
+  subgraph diagram ["Container View: fbx-ccxt"]
+    style diagram fill:#ffffff,stroke:#ffffff
+
+    1["<div style='font-weight: bold'>Market maker</div><div style='font-size: 70%; margin-top: 0px'>[Person]</div><div style='font-size: 80%; margin-top:10px'>Quotes on the FBX exchange<br />from its own machine</div>"]
+    style 1 fill:#ffffff,stroke:#444444,color:#444444
+    5["<div style='font-weight: bold'>fbx-exchange</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>The batch auction exchange<br />and its signed REST API</div>"]
+    style 5 fill:#eeeeee,stroke:#a6a6a6,color:#444444
+    6["<div style='font-weight: bold'>ccxt</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>The open-source trading<br />library this package plugs<br />into</div>"]
+    style 6 fill:#eeeeee,stroke:#a6a6a6,color:#444444
+    8["<div style='font-weight: bold'>GitHub</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>Hosts the repo, its pull<br />requests and CI</div>"]
+    style 8 fill:#eeeeee,stroke:#a6a6a6,color:#444444
+
+    subgraph 9 ["fbx-ccxt"]
+      style 9 fill:#ffffff,stroke:#444444,color:#444444
+
+      10["<div style='font-weight: bold'>fbx-ccxt package</div><div style='font-size: 70%; margin-top: 0px'>[Container: Python]</div><div style='font-size: 80%; margin-top:10px'>A ccxt exchange class: signs<br />requests, maps orders, fills<br />and history to ccxt's types</div>"]
+      style 10 fill:#ffffff,stroke:#444444,color:#444444
+      11["<div style='font-weight: bold'>Sample maker bot</div><div style='font-size: 70%; margin-top: 0px'>[Container: Python]</div><div style='font-size: 80%; margin-top:10px'>Under 50 lines: quotes both<br />sides and pulls its quotes on<br />a clock fault</div>"]
+      style 11 fill:#ffffff,stroke:#444444,color:#444444
+      12["<div style='font-weight: bold'>CI</div><div style='font-size: 70%; margin-top: 0px'>[Container: GitHub Actions]</div><div style='font-size: 80%; margin-top:10px'>Checks this README on every<br />pull request; ccxt's own test<br />suite joins in milestone 3</div>"]
+      style 12 fill:#ffffff,stroke:#444444,color:#444444
+    end
+
+    1-. "<div>Runs, or writes its own on<br />the package</div><div style='font-size: 70%'></div>" .->11
+    11-. "<div>Places, modifies and cancels<br />through</div><div style='font-size: 70%'></div>" .->10
+    10-. "<div>Extends</div><div style='font-size: 70%'></div>" .->6
+    10-. "<div>Sends signed requests</div><div style='font-size: 70%'>[HTTPS]</div>" .->5
+    8-. "<div>Runs on each push</div><div style='font-size: 70%'></div>" .->12
+
+  end
+```
+<!-- [[[end]]] -->
+
+<!-- [[[cog import repodocs; cog.out(repodocs.patterns()) ]]] -->
+### Patterns
+
+| Where | Pattern | Why |
+|---|---|---|
+| fbx-ccxt package | Adapter | the exchange's API behind ccxt's common interface, so existing ccxt bots work unchanged |
+<!-- [[[end]]] -->
+
+## Who does what
+
+<!-- [[[cog import repodocs; cog.out(repodocs.roles()) ]]] -->
+### Roles
+
+| Who | Kind | What it is | What is expected of it |
+|---|---|---|---|
+| Market maker | Person | Quotes on the FBX exchange from its own machine | Keeps its API secret on its own machine; Pulls its quotes when the exchange reports a clock fault or a records outage |
+| Owner | Person | Rahul: sets direction, approves specs, reviews each milestone | Approves each spec before it is built; Reviews the work at each milestone |
+| Builder | Person | Claude Code: writes the specs, tests and code, and runs the checks | Writes a spec for each request, then failing tests, then the code; Keeps every check green, and the README current |
+| Reviewer | Person | Codex or DeepSeek: reviews every push adversarially, read-only | Reviews every push, adversarially and read-only; Ends with READY or NOT READY |
+| fbx-ccxt package | Container | A ccxt exchange class: signs requests, maps orders, fills and history to ccxt's types | Signs every request as spec 1 part 2 says; Passes ccxt's own test suite; Never logs a secret |
+| Sample maker bot | Container | Under 50 lines: quotes both sides and pulls its quotes on a clock fault | Stays under 50 lines; Pulls its quotes on a fault |
+| CI | Container | Checks this README on every pull request; ccxt's own test suite joins in milestone 3 | Runs every check on every pull request; Fails hard when a tool is missing |
+<!-- [[[end]]] -->
+
+<!-- [[[cog import repodocs; cog.out(repodocs.raci()) ]]] -->
+### RACI
+
+R does the work, A answers for it (one per activity), C is asked first, I is told after.
+
+| Activity | Responsible | Accountable | Consulted | Informed |
+|---|---|---|---|---|
+| Quote on the exchange | Market maker, Sample maker bot, fbx-ccxt package | Market maker |  |  |
+| Build and test the package | Builder | Builder | Reviewer | Owner |
+| Check a pull request | CI | Builder |  | Reviewer |
+| Publish a release to PyPI | Builder | Owner | Reviewer | Market maker |
+<!-- [[[end]]] -->
+
+## Verify
+
+| What | Command | Expected |
+| --- | --- | --- |
+| This README is current, and the model and RACI cover the repo (fbx-common spec 2) | `python3 check/repodocs.py check` | last line starts `PASS`, exit 0 |
+
+CI (`.github/workflows/docs.yml`) runs it on every pull request.
