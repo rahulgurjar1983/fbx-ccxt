@@ -78,3 +78,22 @@ no `self_trade` refusal; the stop file; logs without the secret.
 `tests/e2e/maker_e2e.py` against a real exchange built from the timer branch (certification,
 1 s seals): the bot quotes both sides; another account's buy fills against it; the bot re-quotes;
 the bot is killed; after the deadline the exchange has cancelled its orders and holds its places.
+
+## 6. Codex review round 1 (2026-12-04) and answers
+
+`~/claude/fbx-next/design-review-2026-11-18/mm-codex1.txt`, six findings.
+
+1. P1, quotes survive failed reads: fixed. The price is judged before orders are read, and the
+   first failed step of an outage cancels all at once.
+2. P1, a lost place answer: fixed. The outage's cancel-all takes it; if that fails too, the next
+   step resends the same `client_id` (rule 2 returns the first answer) before any other place.
+3. P2, a partly placed ladder churned: fixed. A cap or a known refusal ends the change; only a
+   would-cross skip retries, and the 2 s wait holds even when a change fails part way.
+4. P2, batch timing is the local clock, not a confirmed outcome: kept for v0, deferred. No public
+   route serves outcomes yet (plan 1r slices B and C); the bot aligns to the UTC seal schedule
+   (spec 1 rule 1) and changes at most every 2 s, and safety stops may cancel at once (owner,
+   2026-11-30).
+5. P2, the disclosure is off by default: by design. Turning it on is gate 2 in
+   `deploy/README.md`, before the bot runs; the outside price beside ours (E2) is a gate too.
+6. P3, shutdown resent cancel-all blind: fixed. One cancel-all (again only after a 429 or a
+   `not_applied` refusal), then open orders are read before any other.
