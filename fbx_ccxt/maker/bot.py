@@ -408,7 +408,7 @@ class Maker:
             self.write_gate()
             self.wrote = True
             self.cancel_one(o)
-        if any(o.side == side for o in self.cancelling.values()) or self.unknown_place:
+        if any(o.side == side for o in self.cancelling.values()):
             self.dirty.add(side)
             return
         retry = False
