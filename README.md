@@ -89,16 +89,16 @@ graph LR
     subgraph 9 ["fbx-ccxt"]
       style 9 fill:#ffffff,stroke:#444444,color:#444444
 
-      10["<div style='font-weight: bold'>fbx-ccxt package</div><div style='font-size: 70%; margin-top: 0px'>[Container: Python]</div><div style='font-size: 80%; margin-top:10px'>A ccxt exchange class: signs<br />requests, maps orders, fills<br />and history to ccxt's types</div>"]
+      10["<div style='font-weight: bold'>fbx-ccxt package</div><div style='font-size: 70%; margin-top: 0px'>[Container: Python]</div><div style='font-size: 80%; margin-top:10px'>A typed client today (signs,<br />spaces requests, surfaces<br />every refusal); the ccxt<br />exchange class wraps it later</div>"]
       style 10 fill:#ffffff,stroke:#444444,color:#444444
-      11["<div style='font-weight: bold'>Sample maker bot</div><div style='font-size: 70%; margin-top: 0px'>[Container: Python]</div><div style='font-size: 80%; margin-top:10px'>Under 50 lines: quotes both<br />sides and pulls its quotes on<br />a clock fault</div>"]
+      11["<div style='font-weight: bold'>Operator maker bot</div><div style='font-size: 70%; margin-top: 0px'>[Container: Python]</div><div style='font-size: 80%; margin-top:10px'>Quotes one level a side<br />around the outside price,<br />arms the cancel-after timer,<br />pulls on any doubt (plan 2)</div>"]
       style 11 fill:#ffffff,stroke:#444444,color:#444444
-      12["<div style='font-weight: bold'>CI</div><div style='font-size: 70%; margin-top: 0px'>[Container: GitHub Actions]</div><div style='font-size: 80%; margin-top:10px'>Checks this README on every<br />pull request; ccxt's own test<br />suite joins in milestone 3</div>"]
+      12["<div style='font-weight: bold'>CI</div><div style='font-size: 70%; margin-top: 0px'>[Container: GitHub Actions]</div><div style='font-size: 80%; margin-top:10px'>Checks this README and runs<br />the client and maker tests on<br />every pull request</div>"]
       style 12 fill:#ffffff,stroke:#444444,color:#444444
     end
 
     1-. "<div>Runs, or writes its own on<br />the package</div><div style='font-size: 70%'>[Python]</div>" .->11
-    11-. "<div>Places, modifies and cancels<br />through</div><div style='font-size: 70%'>[Python]</div>" .->10
+    11-. "<div>Arms its timer, places and<br />cancels through</div><div style='font-size: 70%'>[Python]</div>" .->10
     10-. "<div>Extends</div><div style='font-size: 70%'>[Python class]</div>" .->6
     10-. "<div>Sends signed requests</div><div style='font-size: 70%'>[HTTPS]</div>" .->5
     8-. "<div>Runs on each pull request and<br />main push</div><div style='font-size: 70%'>[GitHub Actions]</div>" .->12
@@ -120,9 +120,9 @@ graph LR
     subgraph 9 ["fbx-ccxt"]
       style 9 fill:#ffffff,stroke:#444444,color:#444444
 
-      10["<div style='font-weight: bold'>fbx-ccxt package</div><div style='font-size: 70%; margin-top: 0px'>[Container: Python]</div><div style='font-size: 80%; margin-top:10px'>A ccxt exchange class: signs<br />requests, maps orders, fills<br />and history to ccxt's types</div>"]
+      10["<div style='font-weight: bold'>fbx-ccxt package</div><div style='font-size: 70%; margin-top: 0px'>[Container: Python]</div><div style='font-size: 80%; margin-top:10px'>A typed client today (signs,<br />spaces requests, surfaces<br />every refusal); the ccxt<br />exchange class wraps it later</div>"]
       style 10 fill:#ffffff,stroke:#444444,color:#444444
-      11["<div style='font-weight: bold'>Sample maker bot</div><div style='font-size: 70%; margin-top: 0px'>[Container: Python]</div><div style='font-size: 80%; margin-top:10px'>Under 50 lines: quotes both<br />sides and pulls its quotes on<br />a clock fault</div>"]
+      11["<div style='font-weight: bold'>Operator maker bot</div><div style='font-size: 70%; margin-top: 0px'>[Container: Python]</div><div style='font-size: 80%; margin-top:10px'>Quotes one level a side<br />around the outside price,<br />arms the cancel-after timer,<br />pulls on any doubt (plan 2)</div>"]
       style 11 fill:#ffffff,stroke:#444444,color:#444444
     end
 
@@ -132,7 +132,7 @@ graph LR
     style 5 fill:#eeeeee,stroke:#a6a6a6,color:#444444
 
     1-. "<div>1. Starts the bot</div><div style='font-size: 70%'>[Python]</div>" .->11
-    11-. "<div>2. Places a quote on each<br />side</div><div style='font-size: 70%'>[Python]</div>" .->10
+    11-. "<div>2. Arms the timer, then<br />places a quote on each side</div><div style='font-size: 70%'>[Python]</div>" .->10
     10-. "<div>3. Signs and sends each order</div><div style='font-size: 70%'>[HTTPS]</div>" .->5
 
   end
@@ -158,9 +158,9 @@ graph LR
 | Owner | Person | Rahul: sets direction, approves specs, reviews each milestone | Approves each spec before it is built; Reviews the work at each milestone |
 | Builder | Person | Claude Code: writes the specs, tests and code, and runs the checks | Writes a spec for each request, then failing tests, then the code; Keeps every check green, and the README current |
 | Reviewer | Person | Codex or DeepSeek: reviews every push adversarially, read-only | Reviews every push, adversarially and read-only; Ends with READY or NOT READY |
-| fbx-ccxt package | Container | A ccxt exchange class: signs requests, maps orders, fills and history to ccxt's types | Signs every request as spec 1 rule 15 says (HMAC-SHA256); Passes ccxt's own test suite; Never logs a secret |
-| Sample maker bot | Container | Under 50 lines: quotes both sides and pulls its quotes on a clock fault | Stays under 50 lines; Pulls its quotes on a fault |
-| CI | Container | Checks this README on every pull request; ccxt's own test suite joins in milestone 3 | Runs every check on every pull request; Fails hard when a tool is missing |
+| fbx-ccxt package | Container | A typed client today (signs, spaces requests, surfaces every refusal); the ccxt exchange class wraps it later | Signs every request as spec 1 rule 15 says (HMAC-SHA256); Passes ccxt's own test suite; Never logs a secret |
+| Operator maker bot | Container | Quotes one level a side around the outside price, arms the cancel-after timer, pulls on any doubt (plan 2) | Arms the cancel-after timer before its first order and never disarms it; Pulls its quotes on a stale, missing or diverged price, and stops on any error it does not understand |
+| CI | Container | Checks this README and runs the client and maker tests on every pull request | Runs every check on every pull request; Fails hard when a tool is missing |
 <!-- [[[end]]] -->
 
 <!-- [[[cog import repodocs; cog.out(repodocs.raci()) ]]] -->
@@ -170,7 +170,7 @@ R does the work, A answers for it (one per activity), C is asked first, I is tol
 
 | Activity | Responsible | Accountable | Consulted | Informed |
 |---|---|---|---|---|
-| Quote on the exchange | Market maker, Sample maker bot, fbx-ccxt package | Market maker |  |  |
+| Quote on the exchange | Market maker, Operator maker bot, fbx-ccxt package | Market maker |  |  |
 | Build and test the package | Builder | Builder | Reviewer | Owner |
 | Review each push | Reviewer | Builder |  | Owner |
 | Check a pull request | CI | Builder |  | Reviewer |
