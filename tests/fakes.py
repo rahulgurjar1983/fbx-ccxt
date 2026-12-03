@@ -96,6 +96,7 @@ class FakeExchange:
         self.timer = {"arm": 0, "state": "disarmed", "timeout_ms": 0, "deadline": None, "lapse": None}
         self.ops = {}
         self.forced = []
+        self.lose_next = None
         self.requests = []
         self.max_open_seen = 0
         self.max_notional_seen = 0
@@ -215,10 +216,17 @@ class FakeExchange:
         parsed = json.loads(body) if body else None
         self.requests.append({"at": self.clock.now_ms(), "method": method, "path": path, "body": parsed, "headers": {k.lower(): v for k, v in headers.items()}})
         self.tick()
+        if self.lose_next and self.lose_next[0] == method and path == self.lose_next[1]:
+            self.lose_next = None
+            self.route(method, target, path, body, parsed, headers)
+            return self.refuse(503, "records_unavailable_pending", extra={"outcome": "unknown"}, headers={"Retry-After": "1"})
         for f in self.forced:
             if f["times"] and f["method"] == method and path.startswith(f["path"]):
                 f["times"] -= 1
                 return f["status"], f["headers"], json.dumps(f["body"]).encode()
+        return self.route(method, target, path, body, parsed, headers)
+
+    def route(self, method, target, path, body, parsed, headers):
         if method == "GET" and path == "/v1/markets":
             return self.markets()
         problem = self.check_signature(method, target, body, headers)

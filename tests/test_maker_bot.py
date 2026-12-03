@@ -285,6 +285,41 @@ class Guards(unittest.TestCase):
         self.assertEqual(len(rig.places("sell")), 2)
 
 
+class Answers(unittest.TestCase):
+    def test_reads_failing_with_quotes_live_pull_them_at_once(self):
+        rig = Rig(self)
+        rig.at(4, lambda: rig.fx.force("GET", "/v1/orders/open", 503, {"code": "unavailable", "message": "m", "outcome": "unknown"}, {"Retry-After": "1"}, times=6))
+        seen = {}
+        rig.at(6.5, lambda: seen.setdefault("during", dict(rig.fx.orders)))
+        self.assertEqual(rig.run(20), EXIT_STOPPED)
+        self.assertEqual(seen["during"], {})
+
+    def test_a_lost_place_answer_is_resolved_by_its_client_id_before_any_new_place(self):
+        rig = Rig(self)
+        rig.at(4, lambda: setattr(rig.outside, "mid", MID + MID * 20 // 10_000))
+        rig.at(4, lambda: setattr(rig.fx, "lose_next", ("POST", "/v1/orders")))
+        self.assertEqual(rig.run(14), EXIT_STOPPED)
+        ids = [r["body"]["client_id"] for r in rig.places()]
+        later = ids[2:]
+        self.assertEqual(len(later), len(set(later)) + 1, "exactly one client id is sent twice")
+        self.assertEqual(later[0], later[1], "the resend comes before any other place")
+        self.assertLessEqual(rig.fx.max_side_seen, 1)
+
+    def test_a_partly_placed_ladder_is_not_churned(self):
+        rig = Rig(self, levels=2, lots=25, max_notional_usdt=700)
+        self.assertEqual(rig.run(12), EXIT_STOPPED)
+        self.assertLessEqual(len(rig.places()), 3)
+        self.assertEqual([r for r in rig.fx.paths("DELETE") if r["path"] != "/v1/orders"], [])
+
+    def test_shutdown_reads_open_orders_before_resending_cancel_all(self):
+        rig = Rig(self)
+        rig.at(4, lambda: setattr(rig.fx, "lose_next", ("DELETE", "/v1/orders")))
+        self.assertEqual(rig.run(4.5), EXIT_STOPPED)
+        cancel_alls = rig.fx.paths("DELETE", "/v1/orders")
+        self.assertEqual(len(cancel_alls), 1)
+        self.assertEqual(rig.fx.orders, {})
+
+
 class Errors(unittest.TestCase):
     def test_a_429_waits_its_retry_after(self):
         rig = Rig(self)
