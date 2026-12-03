@@ -14,7 +14,7 @@ expects = ["Reviews every push, adversarially and read-only", "Ends with READY o
 expects = ["Signs every request as spec 1 rule 15 says (HMAC-SHA256)", "Passes ccxt's own test suite", "Never logs a secret"]
 
 [actors.bot]
-expects = ["Stays under 50 lines", "Pulls its quotes on a fault"]
+expects = ["Arms the cancel-after timer before its first order and never disarms it", "Pulls its quotes on a stale, missing or diverged price, and stops on any error it does not understand"]
 
 [actors.ci]
 expects = ["Runs every check on every pull request", "Fails hard when a tool is missing"]
