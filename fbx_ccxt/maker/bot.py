@@ -71,6 +71,7 @@ class Maker:
         self.unavailable_since = None
         self.last_client_id = 0
         self.day = None
+        self.unknown_place = None
 
     def run(self):
         try:
@@ -187,6 +188,11 @@ class Maker:
         if self.unavailable_since is None:
             self.unavailable_since = now
         self.log("unavailable", why=why, for_ms=now - self.unavailable_since)
+        if now == self.unavailable_since and (self.live or self.cancelling or self.unknown_place):
+            try:
+                self.pull("exchange_unavailable")
+            except (Refusal, TransportError) as e:
+                self.log("pull_failed", why=str(e))
         if now - self.unavailable_since > self.cfg.max_unavailable_ms:
             raise Stop(EXIT_FAULT, "the exchange stayed unavailable", why=why)
         self.clock.sleep(min(retry_after or 1, 5))
@@ -199,15 +205,15 @@ class Maker:
         if isinstance(m.get("seal_interval_ms"), int) and m["seal_interval_ms"] > 0:
             self.seal_ms = m["seal_interval_ms"]
         outside, why = self.outside.read(self.clock.now_ms())
-        orders = self.client.open_orders()
-        self.reconcile(orders)
-        balance = self.client.balance()
         reason, mid, band = self.judge(m, outside, why)
-        if mid is not None:
-            self.check_loss(balance, mid)
         if reason is not None:
             self.pull(reason)
             return
+        self.resolve_unknown_place()
+        orders = self.client.open_orders()
+        self.reconcile(orders)
+        balance = self.client.balance()
+        self.check_loss(balance, mid)
         if self.paused_for is not None:
             self.log("resumed", after=self.paused_for)
             self.paused_for = None
@@ -239,9 +245,10 @@ class Maker:
         if self.paused_for != reason:
             self.log("paused", reason=reason)
             self.paused_for = reason
-        if self.live or self.cancelling:
-            self.log("pull", reason=reason, orders=sorted([*self.live, *self.cancelling]))
+        if self.live or self.cancelling or self.unknown_place:
+            self.log("pull", reason=reason, orders=sorted([*self.live, *self.cancelling]), unknown_place=bool(self.unknown_place))
             answer = self.client.cancel_all()
+            self.unknown_place = None
             for oid in answer.get("cancelled", []):
                 self.live.pop(oid, None)
                 self.cancelling.pop(oid, None)
@@ -251,6 +258,31 @@ class Maker:
                     self.cancelling[oid] = o
         self.quoted_mid = {}
         self.dirty = set(SIDES)
+
+    def resolve_unknown_place(self):
+        if self.unknown_place is None:
+            return
+        client_id, q = self.unknown_place
+        self.log("place_resend", client_id=client_id, side=q.side, price=q.price, lots=q.lots)
+        self.write_gate()
+        try:
+            answer = self.client.place(client_id, q.side, q.price, q.lots)
+        except Refusal as r:
+            if r.status == 409 and r.code in SKIP_PLACE:
+                self.unknown_place = None
+                self.log("place_refused", code=r.code, side=q.side, price=q.price, lots=q.lots)
+                return
+            if r.status == 409:
+                raise Stop(EXIT_FAULT, "a place was refused", code=r.code, side=q.side, price=q.price) from r
+            raise
+        self.unknown_place = None
+        self.took(answer, client_id, q)
+
+    def took(self, answer, client_id, q):
+        if not isinstance(answer, dict) or answer.get("reply") not in ("accepted", "queued") or not isinstance(answer.get("order"), int):
+            raise Stop(EXIT_FAULT, "a place answer this bot does not know", answer=answer)
+        self.live[answer["order"]] = Live(answer["order"], q.side, q.price, q.lots)
+        self.log("placed", order=answer["order"], side=q.side, price=q.price, lots=q.lots, client_id=client_id)
 
     def reconcile(self, orders):
         seen = {o.id: o for o in orders}
@@ -362,28 +394,31 @@ class Maker:
             return
         before = self.quoted_mid.get("sell", self.quoted_mid.get("buy"))
         first = "sell" if before is not None and mid > before else "buy"
-        wrote = False
-        for side in sorted(need, key=lambda s: s != first):
-            for o in [o for o in self.live.values() if o.side == side]:
-                self.write_gate()
-                self.cancel_one(o)
-                wrote = True
-            if any(o.side == side for o in self.cancelling.values()):
-                self.dirty.add(side)
-                continue
-            done = True
-            for q in [q for q in wanted if q.side == side]:
-                placed, tried = self.place_quote(q)
-                wrote = wrote or tried
-                done = done and placed
-            if done:
-                self.dirty.discard(side)
-                self.quoted_mid[side] = mid
-            else:
-                self.dirty.add(side)
-        if wrote:
-            self.last_change_ms = self.clock.now_ms()
-            self.log("quotes", mid=mid, buy=self.book("buy"), sell=self.book("sell"))
+        self.wrote = False
+        try:
+            for side in sorted(need, key=lambda s: s != first):
+                self.change_side(side, mid, wanted)
+        finally:
+            if self.wrote:
+                self.last_change_ms = self.clock.now_ms()
+                self.log("quotes", mid=mid, buy=self.book("buy"), sell=self.book("sell"))
+
+    def change_side(self, side, mid, wanted):
+        for o in [o for o in self.live.values() if o.side == side]:
+            self.write_gate()
+            self.wrote = True
+            self.cancel_one(o)
+        if any(o.side == side for o in self.cancelling.values()) or self.unknown_place:
+            self.dirty.add(side)
+            return
+        retry = False
+        for q in [q for q in wanted if q.side == side]:
+            retry = self.place_quote(q) or retry
+        if retry:
+            self.dirty.add(side)
+        else:
+            self.dirty.discard(side)
+            self.quoted_mid[side] = mid
 
     def book(self, side):
         return sorted(([o.price, o.lots] for o in self.live.values() if o.side == side), reverse=side == "buy")
@@ -398,29 +433,33 @@ class Maker:
         mine = [*self.live.values(), *self.cancelling.values()]
         if crosses(q.side, q.price, [(o.side, o.price) for o in mine]):
             self.log("skip", why="would cross an own order", side=q.side, price=q.price)
-            return False, False
+            return True
         if len(mine) + 1 > self.cfg.max_open_orders:
             self.log("skip", why="open order cap", side=q.side, price=q.price)
-            return False, False
+            return False
         if sum(o.price * o.lots for o in mine) + q.price * q.lots > self.cfg.max_notional_usdt * MICRO:
             self.log("skip", why="notional cap", side=q.side, price=q.price)
-            return False, False
+            return False
         self.write_gate()
+        self.wrote = True
         self.last_client_id = max(self.last_client_id + 1, self.clock.now_ms() * 1000)
+        client_id = self.last_client_id
         try:
-            answer = self.client.place(self.last_client_id, q.side, q.price, q.lots)
+            answer = self.client.place(client_id, q.side, q.price, q.lots)
+        except TransportError:
+            self.unknown_place = (client_id, q)
+            raise
         except Refusal as r:
             if r.status == 409 and r.code in SKIP_PLACE:
                 self.log("place_refused", code=r.code, side=q.side, price=q.price, lots=q.lots)
-                return False, True
+                return False
             if r.status == 409:
                 raise Stop(EXIT_FAULT, "a place was refused", code=r.code, side=q.side, price=q.price) from r
+            if r.status in (502, 503) and r.outcome != "not_applied":
+                self.unknown_place = (client_id, q)
             raise
-        if not isinstance(answer, dict) or answer.get("reply") not in ("accepted", "queued") or not isinstance(answer.get("order"), int):
-            raise Stop(EXIT_FAULT, "a place answer this bot does not know", answer=answer)
-        self.live[answer["order"]] = Live(answer["order"], q.side, q.price, q.lots)
-        self.log("placed", order=answer["order"], side=q.side, price=q.price, lots=q.lots, client_id=self.last_client_id)
-        return True, True
+        self.took(answer, client_id, q)
+        return False
 
     def settle(self):
         end = self.clock.now_ms() + self.cfg.settle_ms
@@ -444,17 +483,19 @@ class Maker:
     def shutdown(self, stop):
         self.log("stopping", reason=stop.reason, exit=stop.exit_code, **stop.fields)
         sent = False
-        for attempt in range(4):
+        for attempt in range(3):
             try:
                 self.client.cancel_all()
                 sent = True
                 break
             except Refusal as r:
-                self.log("cancel_all_failed", status=r.status, code=r.code)
+                self.log("cancel_all_failed", status=r.status, code=r.code, outcome=r.outcome)
+                if r.status != 429 and r.outcome != "not_applied":
+                    break
                 self.clock.sleep(r.retry_after if r.retry_after is not None else min(5, 2 ** attempt))
             except TransportError as e:
                 self.log("cancel_all_failed", why=str(e))
-                self.clock.sleep(min(5, 2 ** attempt))
+                break
         clean = self.settle()
         code = stop.exit_code
         if not clean and code == EXIT_STOPPED:
