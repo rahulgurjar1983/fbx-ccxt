@@ -100,6 +100,7 @@ class FakeExchange:
         self.max_open_seen = 0
         self.max_notional_seen = 0
         self.max_side_seen = 0
+        self.max_open_after_place = 0
         self.self_trade_refusals = 0
         self.natural_429 = 0
         self.lapses = 0
@@ -212,7 +213,7 @@ class FakeExchange:
         target = url[url.index("/v1/"):]
         path = target.split("?", 1)[0]
         parsed = json.loads(body) if body else None
-        self.requests.append({"at": self.clock.now_ms(), "method": method, "path": path, "body": parsed, "headers": dict(headers)})
+        self.requests.append({"at": self.clock.now_ms(), "method": method, "path": path, "body": parsed, "headers": {k.lower(): v for k, v in headers.items()}})
         self.tick()
         for f in self.forced:
             if f["times"] and f["method"] == method and path.startswith(f["path"]):
@@ -302,6 +303,7 @@ class FakeExchange:
             return self.refuse(409, "funds")
         oid = self.add_order(side, price, lots)
         self.orders[oid].client_id = b["client_id"]
+        self.max_open_after_place = max(self.max_open_after_place, len(self.orders))
         self.client_ids[b["client_id"]] = oid
         return self.answer(200, {"reply": "accepted", "order": oid})
 

@@ -215,6 +215,76 @@ class Pulls(unittest.TestCase):
         self.assertIsNotNone(first_buy)
 
 
+class Guards(unittest.TestCase):
+    def test_a_queued_cancel_blocks_its_side_even_under_a_loose_notional_cap(self):
+        rig = Rig(self, max_notional_usdt=5_000)
+        rig.at(4, rig.fx.seal_all)
+        rig.at(4, lambda: setattr(rig.outside, "mid", MID + MID * 20 // 10_000))
+        rig.at(12, rig.fx.outcome)
+        self.assertEqual(rig.run(18), EXIT_STOPPED)
+        self.assertLessEqual(rig.fx.max_side_seen, 1)
+
+    def test_a_new_bid_never_crosses_a_sealed_ask_after_a_jump(self):
+        rig = Rig(self, max_notional_usdt=5_000)
+
+        def seal_ask():
+            for o in rig.fx.open_side("sell"):
+                o.sealed = True
+
+        jumped = MID + MID * 120 // 10_000
+        rig.at(4, seal_ask)
+        rig.at(4, lambda: setattr(rig.outside, "mid", jumped))
+        rig.at(4, lambda: setattr(rig.fx, "reference", jumped))
+        rig.at(9, rig.fx.outcome)
+        self.assertEqual(rig.run(16), EXIT_STOPPED)
+        self.assertEqual(rig.fx.self_trade_refusals, 0)
+        self.assertIn("would cross an own order", rig.out.getvalue())
+        self.assertEqual(rig.places("buy")[-1]["body"]["price"], bid_at(jumped, 50))
+
+    def test_the_open_order_cap_counts_cancelling_orders(self):
+        rig = Rig(self, levels=2, lots=25, max_open_orders=4, max_notional_usdt=5_000)
+
+        def stray():
+            oid = rig.fx.add_order("sell", 9_000_000, 1)
+            rig.fx.orders[oid].sealed = True
+
+        rig.at(4, stray)
+        rig.at(6, lambda: rig.fx.fill(rig.fx.open_side("buy")[0].id, 25) if len(rig.fx.open_side("buy")) > 1 else None)
+        rig.at(10, rig.fx.outcome)
+        self.assertEqual(rig.run(14), EXIT_STOPPED)
+        self.assertLessEqual(rig.fx.max_open_after_place, 4)
+        self.assertIn("open order cap", rig.out.getvalue())
+
+    def test_the_notional_cap_holds(self):
+        rig = Rig(self, max_notional_usdt=500)
+        self.assertEqual(rig.run(8), EXIT_STOPPED)
+        self.assertLessEqual(rig.fx.max_notional_seen, 500 * 1_000_000)
+        self.assertEqual(len(rig.places()), 1)
+
+    def test_an_off_market_quote_is_cancelled_inside_the_requote_wait(self):
+        rig = Rig(self, min_requote_ms=10_000)
+        start = []
+        rig.at(4, lambda: start.append(rig.clock.now_ms()))
+        rig.at(4, lambda: setattr(rig.outside, "mid", bid_at(MID, 50) - 1))
+        rig.at(4, lambda: setattr(rig.fx, "reference", bid_at(MID, 50) - 1))
+        self.assertEqual(rig.run(8), EXIT_STOPPED)
+        bid = rig.places("buy")[0]
+        cancel = [r for r in rig.fx.paths("DELETE") if r["at"] >= start[0]][0]
+        self.assertLessEqual(cancel["at"] - start[0], 1_500)
+        self.assertIn(cancel["path"], ("/v1/orders/100", "/v1/orders/101"))
+        self.assertTrue(bid)
+
+    def test_a_partial_fill_requotes_the_side_at_full_size(self):
+        rig = Rig(self)
+        ask = []
+        rig.at(4, lambda: ask.append(rig.fx.open_side("sell")[0].id))
+        rig.at(4, lambda: rig.fx.fill(ask[0], 20))
+        self.assertEqual(rig.run(10), EXIT_STOPPED)
+        self.assertIn(f"/v1/orders/{ask[0]}", [r["path"] for r in rig.fx.paths("DELETE")])
+        self.assertEqual(rig.places("sell")[-1]["body"]["lots"], 50)
+        self.assertEqual(len(rig.places("sell")), 2)
+
+
 class Errors(unittest.TestCase):
     def test_a_429_waits_its_retry_after(self):
         rig = Rig(self)
