@@ -294,16 +294,28 @@ class Answers(unittest.TestCase):
         self.assertEqual(rig.run(20), EXIT_STOPPED)
         self.assertEqual(seen["during"], {})
 
-    def test_a_lost_place_answer_is_resolved_by_its_client_id_before_any_new_place(self):
+    def lost_place(self, pull_fails):
         rig = Rig(self)
         rig.at(4, lambda: setattr(rig.outside, "mid", MID + MID * 20 // 10_000))
         rig.at(4, lambda: setattr(rig.fx, "lose_next", ("POST", "/v1/orders")))
+        if pull_fails:
+            rig.at(4, lambda: rig.fx.force("DELETE", "/v1/orders", 503, {"code": "unavailable", "message": "m", "outcome": "unknown"}, {"Retry-After": "1"}))
         self.assertEqual(rig.run(14), EXIT_STOPPED)
-        ids = [r["body"]["client_id"] for r in rig.places()]
-        later = ids[2:]
-        self.assertEqual(len(later), len(set(later)) + 1, "exactly one client id is sent twice")
-        self.assertEqual(later[0], later[1], "the resend comes before any other place")
         self.assertLessEqual(rig.fx.max_side_seen, 1)
+        return rig, rig.places()[2:]
+
+    def test_a_lost_place_answer_is_pulled_before_any_new_place(self):
+        rig, later = self.lost_place(pull_fails=False)
+        lost_at = later[0]["at"]
+        pulls = [r["at"] for r in rig.fx.paths("DELETE", "/v1/orders") if r["at"] >= lost_at]
+        self.assertTrue(pulls)
+        self.assertTrue(all(r["at"] >= pulls[0] for r in later[1:]))
+
+    def test_a_lost_place_answer_whose_pull_fails_is_resent_with_its_client_id_first(self):
+        _, later = self.lost_place(pull_fails=True)
+        ids = [r["body"]["client_id"] for r in later]
+        self.assertEqual(ids[0], ids[1], "the resend comes before any other place")
+        self.assertEqual(len(ids), len(set(ids)) + 1, "exactly one client id is sent twice")
 
     def test_a_partly_placed_ladder_is_not_churned(self):
         rig = Rig(self, levels=2, lots=25, max_notional_usdt=700)
