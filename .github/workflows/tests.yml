@@ -1,0 +1,26 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: [self-hosted, dl380]
+    timeout-minutes: 15
+    env:
+      UV_VERSION: 0.13.5
+      UV_SHA256: f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f
+      PYTHON_VERSION: 3.14.9
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - name: uv and Python, pinned and hash-checked
+        run: check/ci_tools.sh
+      - name: the client and the maker against the in-process fake exchange, no network
+        run: python3 -m unittest discover -s tests -v

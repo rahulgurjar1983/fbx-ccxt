@@ -2,8 +2,10 @@
 
 ## Purpose
 
-The Python ccxt package for the FBX exchange, and a sample market-maker bot of under 50 lines. A
-maker installs it on their own machine and trades on FBX from any ccxt bot. What it must do is in
+The Python client for the FBX exchange, and the operator market maker that gives the
+certification pilot honest, labelled test liquidity (plan 2, `specs/002-operator-maker-v0.md`).
+The ccxt exchange class comes later and wraps the same client, so a maker trades on FBX from any
+ccxt bot. What it must do is in
 spec 1, rule 15:
 [fbx-exchange/specs/001-crypto-batch-demo.md](https://github.com/rahulgurjar1983/fbx-exchange/blob/main/specs/001-crypto-batch-demo.md).
 The package and its tests arrive with milestone 3 (2026-12-05), once the API it talks to is
@@ -11,8 +13,10 @@ deployed.
 
 ## Use it
 
-Not yet: from milestone 3, `pip install fbx-ccxt`, then use it as any ccxt exchange with an API key
-from the exchange. Until then this repo holds this README and the checks that keep it current.
+The operator market maker runs on a home server under systemd: `deploy/README.md` says how,
+where its test-money key lives, how to stop it and what to check each day. It does not run on the
+pilot until the cancel-after timer and the page's disclosure are deployed. The ccxt package is
+not installable yet.
 
 ## How it works
 
@@ -179,5 +183,7 @@ R does the work, A answers for it (one per activity), C is asked first, I is tol
 | --- | --- | --- |
 | This README is current, and the model and RACI cover the repo (fbx-common spec 2) | `python3 check/repodocs.py check` | last line starts `PASS`, exit 0 |
 | Every CI job runs on the DL380 runner with pinned actions and no setup or cache action | `python3 check/ci_jobs.py && python3 check/ci_jobs_selftest.py` | two lines starting `PASS`, exit 0 |
+| The client and the maker's quote maths and safety rules hold against an in-process fake exchange | `python3 -m unittest discover -s tests -v` | last line `OK`, exit 0 |
+| The maker against a real exchange: quotes, a fill, a re-quote, a kill and the timer's cancel | `tests/e2e/maker_e2e.py`, driven by an fbx-exchange harness test (plan 2, section 5) | last line `PASS: maker end-to-end` |
 
-CI (`.github/workflows/docs.yml`) runs it on every pull request.
+CI (`.github/workflows/docs.yml`, `tests.yml`) runs the first three on every pull request.

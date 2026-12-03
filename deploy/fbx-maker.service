@@ -1,0 +1,23 @@
+[Unit]
+Description=FBX operator market maker (certification, test money only)
+Documentation=file:%h/fbx-ccxt/deploy/README.md
+After=network-online.target time-sync.target
+StartLimitIntervalSec=1800
+StartLimitBurst=3
+
+[Service]
+Type=exec
+WorkingDirectory=%h/fbx-ccxt
+ExecStart=/usr/bin/python3 -E -s -m fbx_ccxt.maker --config %h/.config/fbx-maker/maker.toml
+Restart=on-failure
+RestartSec=60
+RestartPreventExitStatus=2 4
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=yes
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=default.target
