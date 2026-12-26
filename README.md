@@ -178,6 +178,6 @@ R does the work, A answers for it (one per activity), C is asked first, I is tol
 | What | Command | Expected |
 | --- | --- | --- |
 | This README is current, and the model and RACI cover the repo (fbx-common spec 2) | `python3 check/repodocs.py check` | last line starts `PASS`, exit 0 |
-| Every CI job runs on the DL380 runner with pinned actions and no setup or cache action | `python3 check/ci_jobs.py && python3 check/ci_jobs_selftest.py` | two lines starting `PASS`, exit 0 |
+| Every CI job runs on a GitHub-hosted runner with pinned actions and no setup or cache action | `python3 check/ci_jobs.py && python3 check/ci_jobs_selftest.py` | two lines starting `PASS`, exit 0 |
 
 CI (`.github/workflows/docs.yml`) runs it on every pull request.
