@@ -212,6 +212,33 @@ class Stops(unittest.TestCase):
         self.assertEqual(len(seen["back"]), 6)
         self.assertIn("fast_move", rig.out.getvalue())
 
+    def test_a_pause_over_a_sealed_batch_sends_one_cancel_all(self):
+        rig = rig_for(self)
+        rig.at(8, rig.fx.seal_all)
+        rig.at(8, rig.outside.freeze)
+        seen = {}
+        rig.at(60, lambda: seen.update(cancel_alls=len(rig.fx.paths("DELETE", "/v1/orders"))))
+        rig.at(61, rig.fx.outcome)
+        self.assertEqual(rig.run(70), EXIT_STOPPED)
+        self.assertEqual(seen["cancel_alls"], 1)
+        self.assertEqual(rig.fx.orders, {})
+
+    def test_an_order_that_lands_during_a_pause_is_cancelled(self):
+        rig = rig_for(self)
+        rig.at(8, rig.outside.freeze)
+        rig.at(20, lambda: rig.fx.add_order("sell", ask_at(MID, 12), 20))
+        seen = {}
+        rig.at(25, lambda: seen.update(rig.fx.orders))
+        self.assertEqual(rig.run(30), EXIT_STOPPED)
+        self.assertEqual(seen, {})
+
+    def test_an_order_filled_before_its_cancel_is_counted_as_a_fill(self):
+        rig = rig_for(self, state_every_ms=1_000)
+        rig.at(8, lambda: setattr(rig.outside, "mid", moved(10)))
+        rig.at(8, lambda: rig.fx.force("DELETE", "/v1/orders/", 409, {"code": "already_filled"}))
+        self.assertEqual(rig.run(16), EXIT_STOPPED)
+        self.assertEqual((events(rig, "state")[-1]["fills"], events(rig, "state")[-1]["fill_lots"]), (1, 20))
+
     def test_a_deploys_bad_gateway_pages_are_waited_out_and_quotes_return(self):
         rig = rig_for(self)
         rig.at(8, lambda: rig.fx.force("GET", "/v1/markets", 502, {}, times=30))
