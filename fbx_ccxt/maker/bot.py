@@ -215,7 +215,7 @@ class Maker:
         if self.unavailable_since is None:
             self.unavailable_since = now
         self.log("unavailable", why=why, for_ms=now - self.unavailable_since)
-        if (now == self.unavailable_since or self.pull_owed) and (self.live or self.cancelling or self.unknown_place):
+        if (now == self.unavailable_since or self.pull_owed) and (self.live or self.unknown_place):
             self.pull_owed = True
             try:
                 self.pull("exchange_unavailable")
@@ -239,6 +239,7 @@ class Maker:
         reason, mid, band = self.judge(m, outside, why)
         if reason is not None:
             self.pull(reason)
+            self.reconcile(self.client.open_orders())
             return
         self.resolve_unknown_place()
         orders = self.client.open_orders()
@@ -292,7 +293,7 @@ class Maker:
         if self.paused_for != reason:
             self.log("paused", reason=reason)
             self.paused_for = reason
-        if self.live or self.cancelling or self.unknown_place:
+        if self.live or self.unknown_place:
             self.log("pull", reason=reason, orders=sorted([*self.live, *self.cancelling]), unknown_place=bool(self.unknown_place))
             answer = self.client.cancel_all()
             self.unknown_place = None
@@ -364,6 +365,9 @@ class Maker:
         except Refusal as r:
             if r.status == 409 and r.code in GONE:
                 self.live.pop(o.id, None)
+                if r.code == "already_filled":
+                    self.note_fill(o.lots)
+                    self.log("fill_seen", order=o.id, side=o.side, price=o.price, lots=o.lots, whole=True)
                 return
             raise
         reply = answer.get("reply") if isinstance(answer, dict) else None
