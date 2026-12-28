@@ -1,0 +1,15 @@
+import socket
+
+
+def notifier(env):
+    path = env.get("NOTIFY_SOCKET")
+    if not path:
+        return lambda text: None
+    address = "\0" + path[1:] if path.startswith("@") else path
+
+    def send(text):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC) as s:
+            s.connect(address)
+            s.sendall(text.encode())
+
+    return send

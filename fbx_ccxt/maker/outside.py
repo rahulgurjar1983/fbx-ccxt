@@ -1,9 +1,10 @@
 import json
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 
 from ..client import TransportError
-from .quotes import decimal_ticks
+from .quotes import apart, decimal_ticks
 
 AHEAD_MS = 1000
 
@@ -44,6 +45,57 @@ def parse_book(raw, now_ms, max_age_ms):
     if mid < 1:
         return None, "zero"
     return Outside(mid, at_ms), "ok"
+
+
+def parse_ticker(raw):
+    try:
+        answer = json.loads(raw)
+        [pair] = answer["result"].values()
+        bid, ask = Decimal(pair["b"][0]), Decimal(pair["a"][0])
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, InvalidOperation):
+        return None
+    if answer.get("error") or not (bid.is_finite() and ask.is_finite()) or not 0 < bid <= ask:
+        return None
+    return int((bid + ask) * 50)
+
+
+class KrakenTicker:
+    def __init__(self, url, transport):
+        self.url = url
+        self.transport = transport
+
+    def mid(self):
+        try:
+            status, _, raw = self.transport.send("GET", self.url, b"", {"Accept": "application/json", "User-Agent": "fbx-maker"})
+        except TransportError:
+            return None
+        return parse_ticker(raw) if status == 200 else None
+
+
+class CrossChecked:
+    def __init__(self, first, second, apart_bp, every_ms, max_age_ms):
+        self.first = first
+        self.second = second
+        self.apart_bp = apart_bp
+        self.every_ms = every_ms
+        self.max_age_ms = max_age_ms
+        self.next_ms = 0
+        self.seen = None
+
+    def read(self, now_ms):
+        if now_ms >= self.next_ms:
+            self.next_ms = now_ms + self.every_ms
+            mid = self.second.mid()
+            if mid is not None:
+                self.seen = (mid, now_ms)
+        outside, why = self.first.read(now_ms)
+        if outside is None:
+            return None, why
+        if self.seen is None or now_ms - self.seen[1] > self.max_age_ms:
+            return None, "cross_missing"
+        if apart(self.seen[0], outside.mid, self.apart_bp):
+            return None, "cross_apart"
+        return outside, why
 
 
 class CoinbaseBook:

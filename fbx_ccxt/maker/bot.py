@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from ..client import Refusal, TransportError
-from .quotes import SATS_PER_LOT, apart, buy_room_lots, crosses, decimal_ticks, equity_micro, ladder, sell_room_lots
+from .quotes import (SATS_PER_LOT, apart, buy_room_lots, crosses, decimal_text, decimal_ticks, equity_micro, quotes_for,
+                     sell_room_lots, size_text, skew_bp, too_far, too_near)
 
 EXIT_STOPPED = 0
 EXIT_CONFIG = 2
@@ -14,8 +15,11 @@ EXIT_LIMIT = 4
 SIDES = ("buy", "sell")
 MICRO = 1_000_000
 GONE = {"unknown_order", "already_filled", "already_cancelled", "already_expired"}
-SKIP_PLACE = {"collar", "funds", "no_reference"}
-WAIT = {"resuming", "records_unavailable", "records_unavailable_pending", "clock", "paused", "unavailable", "upstream_lost", "opening"}
+SKIP_PLACE = {"collar", "funds", "no_reference", "too_many_open", "book_full", "outcome_pending"}
+ORDER_LIMIT_HOLD_MS = 1_800_000
+DAY_MS = 86_400_000
+FAUCET_ASKED, FAUCET_DONE = 2, 1
+DAY_FIELDS = ("equity_micro", "btc_sats", "usdt_micros", "places", "fills", "fill_lots", "faucet", "claim_usdt", "claim_btc")
 
 
 class Stop(Exception):
@@ -43,10 +47,11 @@ class Live:
     side: str
     price: int
     lots: int
+    level: int | None = None
 
 
 class Maker:
-    def __init__(self, cfg, client, outside, clock, log, stop_requested):
+    def __init__(self, cfg, client, outside, clock, log, stop_requested, beat=lambda: None):
         self.cfg = cfg
         self.client = client
         self.outside = outside
@@ -62,9 +67,17 @@ class Maker:
         self.rediscovered = False
         self.generation = None
         self.seal_ms = 500
-        self.quoted_mid = {}
-        self.dirty = set(SIDES)
+        self.table = cfg.table()
+        self.last_mid = None
+        self.holds = {}
         self.last_change_ms = None
+        self.beat = beat
+        self.mids = []
+        self.jump_until_ms = 0
+        self.pull_owed = False
+        self.tokens_milli = cfg.place_budget_burst * 1000
+        self.tokens_at_ms = clock.now_ms()
+        self.next_state_ms = 0
         self.withdrawn = False
         self.paused_for = None
         self.strikes = 0
@@ -78,6 +91,7 @@ class Maker:
             if self.stopping():
                 self.log("stopped", exit=EXIT_STOPPED, reason="stop requested before start; nothing placed")
                 return EXIT_STOPPED
+            self.load_budget()
             self.start()
             while True:
                 if self.stopping():
@@ -100,14 +114,18 @@ class Maker:
         self.generation = m["generation"]
         self.seal_ms = m["seal_interval_ms"]
         settings = {k: v for k, v in dataclasses.asdict(self.cfg).items() if k != "key_file"}
+        self.log("dead_man", mode=self.cfg.dead_man, exception=self.cfg.dead_man_exception)
         self.log("starting", generation=self.generation, seal_ms=self.seal_ms, settings=settings)
         end = self.clock.now_ms() + self.cfg.max_unavailable_ms
-        while self.deadline_ms is None:
+        while self.cfg.dead_man == "exchange" and self.deadline_ms is None:
+            self.beat()
             if self.clock.now_ms() > end:
                 raise Stop(EXIT_FAULT, "the timer could not be armed")
             try:
                 self.arm(self.clock.now_ms())
             except Refusal as r:
+                if r.status in (404, 405):
+                    raise Stop(EXIT_CONFIG, "the exchange has no cancel-after timer, and the owner made it a hard gate", status=r.status) from r
                 if r.status != 429:
                     raise Stop(EXIT_FAULT, "the timer was refused", status=r.status, code=r.code) from r
                 self.clock.sleep(r.retry_after or 1)
@@ -119,6 +137,8 @@ class Maker:
             self.client.cancel_all()
             if not self.settle():
                 raise Stop(EXIT_FAULT, "leftover orders did not go")
+        if self.cfg.dead_man == "paper":
+            self.clock.sleep(self.cfg.loop_ms / 1000)
 
     def arm(self, now):
         if self.pending_arm is None:
@@ -142,7 +162,7 @@ class Maker:
             if r.status in (502, 503):
                 self.log("arm_unanswered", status=r.status, code=r.code, op=body["op"]["id"])
                 return
-            if r.status == 429:
+            if r.status in (404, 405, 429):
                 raise
             raise Stop(EXIT_FAULT, "the timer was refused", status=r.status, code=r.code) from r
         if not isinstance(timer, dict) or timer.get("state") != "armed" or not isinstance(timer.get("arm"), int) or not isinstance(timer.get("deadline"), int):
@@ -161,6 +181,7 @@ class Maker:
             raise Stop(EXIT_FAULT, "the timer was not re-armed in time", deadline_ms=self.deadline_ms, left_ms=left)
 
     def guarded_step(self):
+        self.beat()
         try:
             self.step()
             self.strikes = 0
@@ -178,7 +199,12 @@ class Maker:
                 raise Stop(EXIT_FAULT, "rate limited repeatedly", strikes=self.strikes)
             self.clock.sleep(r.retry_after if r.retry_after is not None else min(30, 2 ** self.strikes))
             return
-        if r.status in (502, 503) and r.code in WAIT:
+        if r.status == 409 and r.code == "queue_full":
+            self.strikes += 1
+            self.log("queue_full", strikes=self.strikes)
+            if self.strikes < self.cfg.max_rate_strikes:
+                return
+        if r.status >= 500:
             self.on_unavailable(r.code, r.retry_after)
             return
         raise Stop(EXIT_FAULT, "a refusal this bot does not handle", status=r.status, code=r.code, message=r.message)
@@ -188,17 +214,21 @@ class Maker:
         if self.unavailable_since is None:
             self.unavailable_since = now
         self.log("unavailable", why=why, for_ms=now - self.unavailable_since)
-        if now == self.unavailable_since and (self.live or self.cancelling or self.unknown_place):
+        if (now == self.unavailable_since or self.pull_owed) and (self.live or self.cancelling or self.unknown_place):
+            self.pull_owed = True
             try:
                 self.pull("exchange_unavailable")
+                self.pull_owed = False
             except (Refusal, TransportError) as e:
                 self.log("pull_failed", why=str(e))
-        if now - self.unavailable_since > self.cfg.max_unavailable_ms:
+        bound = self.cfg.max_unavailable_ms if self.cfg.dead_man == "exchange" else self.cfg.host_max_unavailable_ms
+        if now - self.unavailable_since > bound:
             raise Stop(EXIT_FAULT, "the exchange stayed unavailable", why=why)
         self.clock.sleep(min(retry_after or 1, 5))
 
     def step(self):
-        self.timer_step(self.clock.now_ms())
+        if self.cfg.dead_man == "exchange":
+            self.timer_step(self.clock.now_ms())
         m = self.client.markets()
         if m.get("generation") != self.generation:
             raise Stop(EXIT_FAULT, "the exchange's generation changed", was=self.generation, now=m.get("generation"))
@@ -214,6 +244,9 @@ class Maker:
         self.reconcile(orders)
         balance = self.client.balance()
         self.check_loss(balance, mid)
+        self.report(balance, mid)
+        if self.claim_faucet(balance, mid):
+            return
         if self.paused_for is not None:
             self.log("resumed", after=self.paused_for)
             self.paused_for = None
@@ -226,6 +259,8 @@ class Maker:
         if self.clock.now_ms() - outside.at_ms > self.cfg.outside_max_age_ms:
             return "outside_stale", None, None
         mid = outside.mid
+        if self.jumped(mid):
+            return "fast_move", mid, None
         ref, accepted = m.get("reference"), m.get("accepted")
         if not isinstance(ref, dict) or not isinstance(accepted, dict):
             return "no_reference", mid, None
@@ -240,6 +275,17 @@ class Maker:
             return "divergence", mid, None
         self.withdrawn = False
         return None, mid, band
+
+    def jumped(self, mid):
+        now = self.clock.now_ms()
+        if not self.cfg.jump_bp:
+            return False
+        self.mids = [(at, m) for at, m in self.mids if now - at <= self.cfg.jump_window_ms] + [(now, mid)]
+        if any(apart(mid, m, self.cfg.jump_bp) for _, m in self.mids):
+            self.log("fast_move", mid=decimal_text(mid), limit_bp=self.cfg.jump_bp, pause_ms=self.cfg.jump_pause_ms)
+            self.jump_until_ms = now + self.cfg.jump_pause_ms
+            self.mids = [(now, mid)]
+        return now < self.jump_until_ms
 
     def pull(self, reason):
         if self.paused_for != reason:
@@ -256,8 +302,6 @@ class Maker:
                 o = self.live.pop(oid, None)
                 if o is not None:
                     self.cancelling[oid] = o
-        self.quoted_mid = {}
-        self.dirty = set(SIDES)
 
     def resolve_unknown_place(self):
         if self.unknown_place is None:
@@ -268,9 +312,8 @@ class Maker:
         try:
             answer = self.client.place(client_id, q.side, q.price, q.lots)
         except Refusal as r:
-            if r.status == 409 and r.code in SKIP_PLACE:
+            if r.status == 409 and self.skipped(r.code, q):
                 self.unknown_place = None
-                self.log("place_refused", code=r.code, side=q.side, price=q.price, lots=q.lots)
                 return
             if r.status == 409:
                 raise Stop(EXIT_FAULT, "a place was refused", code=r.code, side=q.side, price=q.price) from r
@@ -281,7 +324,8 @@ class Maker:
     def took(self, answer, client_id, q):
         if not isinstance(answer, dict) or answer.get("reply") not in ("accepted", "queued") or not isinstance(answer.get("order"), int):
             raise Stop(EXIT_FAULT, "a place answer this bot does not know", answer=answer)
-        self.live[answer["order"]] = Live(answer["order"], q.side, q.price, q.lots)
+        self.live[answer["order"]] = Live(answer["order"], q.side, q.price, q.lots, q.level)
+        self.spend_token()
         self.log("placed", order=answer["order"], side=q.side, price=q.price, lots=q.lots, client_id=client_id)
 
     def reconcile(self, orders):
@@ -289,11 +333,11 @@ class Maker:
         for oid, o in list(self.live.items()):
             if oid not in seen:
                 del self.live[oid]
-                self.dirty.add(o.side)
+                self.note_fill(o.lots)
                 self.log("fill_seen", order=oid, side=o.side, price=o.price, lots=o.lots, whole=True)
             elif seen[oid].lots < o.lots:
                 self.live[oid] = dataclasses.replace(o, lots=seen[oid].lots)
-                self.dirty.add(o.side)
+                self.note_fill(o.lots - seen[oid].lots)
                 self.log("fill_seen", order=oid, side=o.side, price=o.price, lots=o.lots - seen[oid].lots, whole=False)
         for oid in list(self.cancelling):
             if oid not in seen:
@@ -306,9 +350,14 @@ class Maker:
                     self.cancelling[oid] = stray
                 else:
                     self.live[oid] = stray
-                    self.cancel_one(stray)
+                    self.cancel_one(stray, "stray")
 
-    def cancel_one(self, o):
+    def note_fill(self, lots):
+        if self.day is not None:
+            self.day["fills"] += 1
+            self.day["fill_lots"] += lots
+
+    def cancel_one(self, o, why):
         try:
             answer = self.client.cancel(o.id)
         except Refusal as r:
@@ -324,28 +373,75 @@ class Maker:
             self.cancelling[o.id] = o
         else:
             raise Stop(EXIT_FAULT, "a cancel answer this bot does not know", answer=answer)
-        self.log("cancelled" if reply == "cancelled" else "cancel_queued", order=o.id, side=o.side, price=o.price)
+        self.log("cancelled" if reply == "cancelled" else "cancel_queued", order=o.id, side=o.side, price=o.price, why=why)
 
     def off_market(self, mid):
         for o in list(self.live.values()):
             if (o.side == "buy" and o.price >= mid) or (o.side == "sell" and o.price <= mid):
                 self.log("off_market", order=o.id, side=o.side, price=o.price, mid=mid)
-                self.dirty.add(o.side)
-                self.cancel_one(o)
+                self.cancel_one(o, "off_market")
 
     def check_loss(self, balance, mid):
         btc = balance.btc_available + balance.btc_reserved
-        equity = equity_micro(balance.usdt_available + balance.usdt_reserved, btc, mid)
+        usdt = balance.usdt_available + balance.usdt_reserved
         day = datetime.fromtimestamp(self.clock.now_ms() / 1000, tz=timezone.utc).date().isoformat()
         if self.day is None or self.day["day"] != day:
-            self.day = self.load_day(day) or {"day": day, "equity_micro": equity, "btc_sats": btc}
+            if self.day is not None:
+                self.state_line("day_end", balance, mid)
+            self.day = self.load_day(day) or {"day": day, "equity_micro": equity_micro(usdt, btc, mid), "btc_sats": btc, "usdt_micros": usdt,
+                                              "places": 0, "fills": 0, "fill_lots": 0, "faucet": 0, "claim_usdt": 0, "claim_btc": 0}
             self.save_day()
             self.log("day", **self.day)
-        loss = self.day["equity_micro"] - equity
+        loss = self.loss_micro(balance, mid)
         if loss > self.cfg.loss_limit_usdt * MICRO:
             raise Stop(EXIT_LIMIT, "the day's loss passed its limit", loss_micro=loss, limit_usdt=self.cfg.loss_limit_usdt)
 
-    def load_day(self, day):
+    def loss_micro(self, balance, mid):
+        held = equity_micro(balance.usdt_available + balance.usdt_reserved, balance.btc_available + balance.btc_reserved, mid)
+        return equity_micro(self.day["usdt_micros"], self.day["btc_sats"], mid) - held
+
+    def state_line(self, event, balance, mid):
+        btc = balance.btc_available + balance.btc_reserved
+        self.log(event, day=self.day["day"], mid=decimal_text(mid), places=self.day["places"], place_tokens=self.tokens_milli // 1000, fills=self.day["fills"],
+                 fill_lots=self.day["fill_lots"], loss_micro=self.loss_micro(balance, mid), inventory_lots=(btc - self.day["btc_sats"]) // SATS_PER_LOT,
+                 open_orders=len(self.live), usdt_micros=balance.usdt_available + balance.usdt_reserved, btc_sats=btc)
+
+    def report(self, balance, mid):
+        now = self.clock.now_ms()
+        if now >= self.next_state_ms:
+            self.next_state_ms = now + self.cfg.state_every_ms
+            self.state_line("state", balance, mid)
+            self.save_day()
+
+    def claim_faucet(self, balance, mid):
+        side_lots = sum(level.lots for level in self.table)
+        usdt = balance.usdt_available + balance.usdt_reserved
+        btc = balance.btc_available + balance.btc_reserved
+        if self.day["faucet"] == FAUCET_ASKED:
+            self.day["usdt_micros"] += usdt - self.day["claim_usdt"]
+            self.day["btc_sats"] += btc - self.day["claim_btc"]
+            self.day["faucet"] = FAUCET_DONE
+            self.save_day()
+            self.log("faucet_settled", usdt_micros=usdt - self.day["claim_usdt"], btc_sats=btc - self.day["claim_btc"])
+            return True
+        if not self.cfg.faucet or self.day["faucet"] or (usdt >= 2 * side_lots * mid and btc >= 2 * side_lots * SATS_PER_LOT):
+            return False
+        if self.live or self.cancelling:
+            self.pull("faucet")
+            return True
+        self.day.update(faucet=FAUCET_ASKED, claim_usdt=usdt, claim_btc=btc)
+        self.save_day()
+        try:
+            self.client.faucet()
+            self.log("faucet_claimed")
+        except Refusal as r:
+            self.log("faucet_refused", status=r.status, code=r.code)
+        except TransportError as e:
+            self.log("faucet_unanswered", why=str(e))
+        self.clock.sleep(2)
+        return True
+
+    def read_state(self):
         try:
             with open(self.cfg.state_file, encoding="utf-8") as f:
                 state = json.load(f)
@@ -353,75 +449,119 @@ class Maker:
             return None
         except (OSError, ValueError) as e:
             raise Stop(EXIT_FAULT, "the state file is unreadable", error=str(e)) from e
-        if not isinstance(state, dict) or state.get("day") != day:
-            return None
-        if not all(isinstance(state.get(k), int) for k in ("equity_micro", "btc_sats")):
+        if not isinstance(state, dict) or not all(isinstance(state.get(k), int) for k in (*DAY_FIELDS, "tokens_milli", "tokens_at_ms")):
             raise Stop(EXIT_FAULT, "the state file is not this bot's")
-        return {"day": day, "equity_micro": state["equity_micro"], "btc_sats": state["btc_sats"]}
+        return state
+
+    def load_day(self, day):
+        state = self.read_state()
+        if state is None or state.get("day") != day:
+            return None
+        return {"day": day, **{k: state[k] for k in DAY_FIELDS}}
+
+    def load_budget(self):
+        state = self.read_state()
+        if state is not None:
+            self.tokens_milli = state["tokens_milli"]
+            self.tokens_at_ms = state["tokens_at_ms"]
+        self.refill_tokens()
+
+    def refill_tokens(self):
+        now = self.clock.now_ms()
+        earned = max(0, now - self.tokens_at_ms) * self.cfg.place_budget_day * 1000 // DAY_MS
+        if earned > 0:
+            self.tokens_milli = min(self.cfg.place_budget_burst * 1000, self.tokens_milli + earned)
+            self.tokens_at_ms = now
+
+    def spend_token(self):
+        self.tokens_milli = max(0, self.tokens_milli - 1000)
+        if self.day is not None:
+            self.day["places"] += 1
+            self.save_day()
+
+    def may_place(self, level):
+        self.refill_tokens()
+        reserve = (len(self.table) - 1 - level) * (self.cfg.place_budget_burst // 10)
+        return self.tokens_milli >= (reserve + 1) * 1000
 
     def save_day(self):
         path = self.cfg.state_file
         fd = os.open(f"{path}.next", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(self.day, f)
+            json.dump({**self.day, "tokens_milli": self.tokens_milli, "tokens_at_ms": self.tokens_at_ms}, f)
         os.replace(f"{path}.next", path)
 
-    def needs(self, side, mid, wanted):
-        have = [o for o in self.live.values() if o.side == side]
-        want = [q for q in wanted if q.side == side]
-        if side in self.dirty:
-            return True
-        if not want:
-            return bool(have)
-        if not have:
-            return True
-        quoted = self.quoted_mid.get(side)
-        return quoted is None or apart(mid, quoted, self.cfg.requote_bp)
+    def why_cancel(self, o, mid, wanted, extra):
+        want = wanted.get((o.side, o.level))
+        if want is None:
+            return "no_room"
+        level = self.table[o.level]
+        if too_near(o.side, o.price, mid, level.near_bp + extra[o.side]):
+            return "near"
+        if not self.may_place(o.level) or self.held(o.side, o.level):
+            return None
+        if o.price != want.price and too_far(o.side, o.price, mid, level.far_bp + extra[o.side]):
+            return "far"
+        if o.lots * 100 < level.lots * self.cfg.refill_pct:
+            return "refill"
+        return None
+
+    def held(self, side, level):
+        return self.clock.now_ms() < self.holds.get((side, level), 0)
+
+    def hold(self, side, level, for_ms):
+        self.holds[(side, level)] = self.clock.now_ms() + for_ms
+
+    def blocked(self, side, level):
+        return any(o.side == side and o.level in (level, None) for o in self.cancelling.values())
 
     def quote(self, mid, band, balance):
-        if self.day is None:
-            return
         c = self.cfg
         btc = balance.btc_available + balance.btc_reserved
-        live_sells = sum(o.lots for o in self.live.values() if o.side == "sell")
+        usdt = balance.usdt_available + balance.usdt_reserved
         buy_room = buy_room_lots(btc, self.day["btc_sats"], 0, c.inventory_limit_lots)
-        sell_room = sell_room_lots(btc, self.day["btc_sats"], 0, c.inventory_limit_lots, balance.btc_available + live_sells * SATS_PER_LOT)
-        wanted = ladder(mid, band[0], band[1], c.levels, c.lots, c.half_spread_bp, c.level_step_bp, buy_room, sell_room)
-        need = [side for side in SIDES if self.needs(side, mid, wanted)]
-        if not need:
+        sell_room = sell_room_lots(btc, self.day["btc_sats"], 0, c.inventory_limit_lots, btc)
+        buy_extra, sell_extra = skew_bp(btc - self.day["btc_sats"], c.inventory_limit_lots, c.skew_bp)
+        extra = {"buy": buy_extra, "sell": sell_extra}
+        wanted = {(q.side, q.level): q for q in quotes_for(mid, band[0], band[1], self.table, buy_room, sell_room, usdt, buy_extra, sell_extra)}
+        leaving = {o.id: why for o in self.live.values() if (why := self.why_cancel(o, mid, wanted, extra))}
+        kept = {(o.side, o.level) for o in self.live.values() if o.id not in leaving}
+        missing = []
+        for key, q in wanted.items():
+            if key in kept or self.held(*key) or self.blocked(*key):
+                continue
+            if self.may_place(q.level):
+                missing.append(q)
+            else:
+                self.log("budget_wait", side=q.side, level=q.level, place_tokens=self.tokens_milli // 1000)
+                self.hold(q.side, q.level, c.place_hold_ms)
+        if not leaving and not missing:
             return
         if self.last_change_ms is not None and self.clock.now_ms() - self.last_change_ms < c.min_requote_ms:
             return
-        before = self.quoted_mid.get("sell", self.quoted_mid.get("buy"))
-        first = "sell" if before is not None and mid > before else "buy"
+        first = "sell" if self.last_mid is not None and mid > self.last_mid else "buy"
         self.wrote = False
         try:
-            for side in sorted(need, key=lambda s: s != first):
-                self.change_side(side, mid, wanted)
+            for side in sorted(SIDES, key=lambda s: s != first):
+                self.change_side(side, leaving, missing)
         finally:
+            self.last_mid = mid
             if self.wrote:
                 self.last_change_ms = self.clock.now_ms()
-                self.log("quotes", mid=mid, buy=self.book("buy"), sell=self.book("sell"))
+                self.log("quotes", mid=decimal_text(mid), buy=self.book("buy"), sell=self.book("sell"), skew_bp=buy_extra - sell_extra)
 
-    def change_side(self, side, mid, wanted):
-        for o in [o for o in self.live.values() if o.side == side]:
+    def change_side(self, side, leaving, missing):
+        for o in [o for o in self.live.values() if o.side == side and o.id in leaving]:
             self.write_gate()
             self.wrote = True
-            self.cancel_one(o)
-        if any(o.side == side for o in self.cancelling.values()):
-            self.dirty.add(side)
-            return
-        retry = False
-        for q in [q for q in wanted if q.side == side]:
-            retry = self.place_quote(q) or retry
-        if retry:
-            self.dirty.add(side)
-        else:
-            self.dirty.discard(side)
-            self.quoted_mid[side] = mid
+            self.cancel_one(o, leaving[o.id])
+        for q in missing:
+            if q.side == side and not self.blocked(side, q.level) and not self.held(side, q.level):
+                self.place_quote(q)
 
     def book(self, side):
-        return sorted(([o.price, o.lots] for o in self.live.values() if o.side == side), reverse=side == "buy")
+        orders = sorted((o for o in self.live.values() if o.side == side), key=lambda o: o.price, reverse=side == "buy")
+        return [f"{size_text(o.lots)} @ {decimal_text(o.price)}" for o in orders]
 
     def write_gate(self):
         self.client.budget.wait()
@@ -433,13 +573,16 @@ class Maker:
         mine = [*self.live.values(), *self.cancelling.values()]
         if crosses(q.side, q.price, [(o.side, o.price) for o in mine]):
             self.log("skip", why="would cross an own order", side=q.side, price=q.price)
-            return True
+            return
+        cap = None
         if len(mine) + 1 > self.cfg.max_open_orders:
-            self.log("skip", why="open order cap", side=q.side, price=q.price)
-            return False
-        if sum(o.price * o.lots for o in mine) + q.price * q.lots > self.cfg.max_notional_usdt * MICRO:
-            self.log("skip", why="notional cap", side=q.side, price=q.price)
-            return False
+            cap = "open order cap"
+        elif sum(o.price * o.lots for o in mine) + q.price * q.lots > self.cfg.max_notional_usdt * MICRO:
+            cap = "notional cap"
+        if cap is not None:
+            self.log("skip", why=cap, side=q.side, price=q.price)
+            self.hold(q.side, q.level, self.cfg.place_hold_ms)
+            return
         self.write_gate()
         self.wrote = True
         self.last_client_id = max(self.last_client_id + 1, self.clock.now_ms() * 1000)
@@ -450,20 +593,33 @@ class Maker:
             self.unknown_place = (client_id, q)
             raise
         except Refusal as r:
-            if r.status == 409 and r.code in SKIP_PLACE:
-                self.log("place_refused", code=r.code, side=q.side, price=q.price, lots=q.lots)
-                return False
+            if r.status == 409 and self.skipped(r.code, q):
+                return
             if r.status == 409:
                 raise Stop(EXIT_FAULT, "a place was refused", code=r.code, side=q.side, price=q.price) from r
-            if r.status in (502, 503) and r.outcome != "not_applied":
+            if r.status >= 500 and r.outcome != "not_applied":
                 self.unknown_place = (client_id, q)
             raise
         self.took(answer, client_id, q)
-        return False
+
+    def skipped(self, code, q):
+        if code == "too_many_orders":
+            self.tokens_milli = 0
+            for side in SIDES:
+                for level in range(len(self.table)):
+                    self.hold(side, level, ORDER_LIMIT_HOLD_MS)
+            self.log("place_hold", code=code, for_ms=ORDER_LIMIT_HOLD_MS)
+            return True
+        if code not in SKIP_PLACE:
+            return False
+        self.log("place_refused", code=code, side=q.side, price=q.price, lots=q.lots)
+        self.hold(q.side, q.level, self.cfg.place_hold_ms)
+        return True
 
     def settle(self):
         end = self.clock.now_ms() + self.cfg.settle_ms
         while self.clock.now_ms() < end:
+            self.beat()
             try:
                 orders = self.client.open_orders()
             except (Refusal, TransportError) as e:
@@ -501,5 +657,7 @@ class Maker:
         if not clean and code == EXIT_STOPPED:
             code = EXIT_FAULT
         timer = "left armed: it lapses and cancels anything left" if self.deadline_ms is not None else "never armed"
+        if self.day is not None:
+            self.save_day()
         self.log("stopped", exit=code, cancel_all_sent=sent, no_open_orders=clean, timer=timer)
         return code
