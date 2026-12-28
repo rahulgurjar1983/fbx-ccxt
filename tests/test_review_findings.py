@@ -57,6 +57,27 @@ class Exposure(unittest.TestCase):
         self.assertEqual(seen["during"], {})
 
 
+    def test_a_lost_order_does_not_rest_through_a_continuing_outage(self):
+        rig = rig_for(self)
+        rig.at(8, lambda: rig.fx.force("GET", "/v1/markets", 502, {}, times=1))
+        start = rig.clock.now_ms()
+        place = rig.fx.place
+
+        def lost(body):
+            answer = place(body)
+            if rig.clock.now_ms() >= start + 8_000:
+                rig.fx.place = place
+                rig.fx.force("GET", "/v1/markets", 502, {}, times=50)
+                return rig.fx.refuse(503, "records_unavailable_pending", extra={"outcome": "unknown"})
+            return answer
+
+        rig.fx.place = lost
+        seen = {}
+        rig.at(18, lambda: seen.setdefault("during", dict(rig.fx.orders)))
+        self.assertEqual(rig.run(120), EXIT_STOPPED)
+        self.assertEqual(seen["during"], {})
+
+
 class Budget(unittest.TestCase):
     def test_an_accepted_order_whose_answer_is_lost_still_costs_its_place(self):
         rig = rig_for(self)
