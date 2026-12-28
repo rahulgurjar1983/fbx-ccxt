@@ -182,7 +182,7 @@ R does the work, A answers for it (one per activity), C is asked first, I is tol
 | What | Command | Expected |
 | --- | --- | --- |
 | This README is current, and the model and RACI cover the repo (fbx-common spec 2) | `python3 check/repodocs.py check` | last line starts `PASS`, exit 0 |
-| Every CI job runs on the DL380 runner with pinned actions and no setup or cache action | `python3 check/ci_jobs.py && python3 check/ci_jobs_selftest.py` | two lines starting `PASS`, exit 0 |
+| Every CI job runs on a GitHub-hosted runner with pinned actions and no setup or cache action | `python3 check/ci_jobs.py && python3 check/ci_jobs_selftest.py` | two lines starting `PASS`, exit 0 |
 | The client and the maker's quote maths and safety rules hold against an in-process fake exchange | `python3 -m unittest discover -s tests -v` | last line `OK`, exit 0 |
 | The maker against a real exchange: quotes, a fill, a re-quote, a kill and the timer's cancel | `tests/e2e/maker_e2e.py`, driven by an fbx-exchange harness test (plan 2, section 5) | last line `PASS: maker end-to-end` |
 
