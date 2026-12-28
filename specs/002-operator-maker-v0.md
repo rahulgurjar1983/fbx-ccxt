@@ -115,7 +115,7 @@ Coinbase's own BTC-USDT spread was about 7 bp, so its mid is not known more fine
 | Rule | Behaviour |
 | --- | --- |
 | Replace | An order whose distance from the mid leaves (`near`, `far`) is cancelled, then placed at its offset. The others keep their place. |
-| Budget | A persisted allowance of 1,600 orders a day and 200 at once. When short, inner orders wait first; a threatened order is always cancelled. `too_many_orders` stops new orders for 30 minutes. Amends do not count at the exchange, and are not used to pass a limit that protects its snapshots. |
+| Budget | A persisted allowance of 1,600 orders a day and 200 at once. When short, inner orders wait first; a threatened order is always cancelled. A place is paid for before it is sent. `too_many_orders` stops new orders for 30 minutes, restarts included. Amends do not count at the exchange, and are not used to pass a limit that protects its snapshots. |
 | Fast move | 1% inside a minute: pull, wait two minutes. |
 | Second source | Kraken's BTC-USDT mid within 0.5% and under 15 s old, or no quotes. |
 | Inventory | The side that adds inventory moves away by up to 30 bp, then stops at 0.04 BTC. |
@@ -127,3 +127,10 @@ Coinbase's own BTC-USDT spread was about 7 bp, so its mid is not known more fine
 
 **Checks.** `tests/test_operating_profile.py`, one outcome a test. `--dry-run` runs the same bot on
 paper from the live public prices.
+
+**Codex review (2026-12-28, `gpt-6.3-astra`, read-only): ten findings, all reproduced and fixed**
+(`tests/test_review_findings.py`). Queued cancels count against the inventory limit; the sweep
+cancels before it reads, asks once for a queued cancel, and needs only the address and the key; an
+outage that continues pulls again; an order is paid for before it is sent, and checked one by one;
+a loss stop stays final on a full disk; the host gate needs a working notify socket; the
+order-limit pause survives a restart.

@@ -15,7 +15,8 @@ library of Python 3.11 or later and needs nothing installed.
 
 **The weaker gate, `dead_man = "host"`.** It needs `dead_man_exception`: who accepted it, and
 when; the bot logs it at each start. systemd then does the timer's work: if the bot exits, crashes
-or hangs for 120 s, the unit's `ExecStopPost` cancels every order and confirms none is left. **It
+or hangs for 120 s, the unit's `ExecStopPost` cancels every order and confirms none is left. It
+uses the settings the bot started with, so a bad edit does not disable it. **It
 does not cover a home server that loses power or its line**: the orders stay in the book until the
 server is back, or until someone presses cancel all on the page. At most 0.017 BTC a side rests.
 
@@ -72,6 +73,7 @@ touch ~/.local/state/fbx-maker/STOP
 cd ~/fbx-ccxt && python3 -m fbx_ccxt.maker --config ~/.config/fbx-maker/maker.toml --sweep
 ```
 
+- A changed `maker.toml` takes effect at the next start.
 - `stop` cancels all, waits until none is open and exits 0. The `STOP` file does the same within
   seconds and keeps the bot from quoting until you delete it.
 - `--sweep` cancels all by hand and confirms it. It works while the bot is down.

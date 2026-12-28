@@ -8,7 +8,7 @@ import tempfile
 from ..client import Client, RateBudget, SystemClock, UrllibTransport
 from ..keyfile import KeyFileError, read_key
 from .bot import EXIT_CONFIG, JsonLog, Maker
-from .config import ConfigError, load
+from .config import ConfigError, load, sweep_settings
 from .outside import CoinbaseBook, CrossChecked, KrakenTicker
 from .paper import PaperExchange
 from .sweep import sweep
@@ -16,6 +16,32 @@ from .systemd import notifier
 
 SWEEP_MS = 60_000
 PAPER_LOOP_MS = 2_500
+SWEEP_TIMEOUT_S = 5
+SWEEP_RATE = 5
+
+
+def host_problem(env, pid, ready):
+    usec = env.get("WATCHDOG_USEC", "")
+    if not env.get("NOTIFY_SOCKET") or not usec.isdigit() or int(usec) == 0 or env.get("WATCHDOG_PID", str(pid)) != str(pid):
+        return "dead_man = host runs only under the systemd unit, with its watchdog and its sweep"
+    return None if ready else "the service manager did not take this bot's ready message"
+
+
+def read_trade_key(path):
+    key = read_key(path)
+    if key.scope != "trade":
+        raise KeyFileError("the key is not a trade key")
+    return key
+
+
+def run_sweep(path, clock, log):
+    try:
+        base_url, key_file = sweep_settings(path)
+        key = read_trade_key(key_file)
+    except (ConfigError, KeyFileError, OSError) as e:
+        log("not_swept", why=str(e))
+        return EXIT_CONFIG
+    return sweep(Client(base_url, key, UrllibTransport(SWEEP_TIMEOUT_S), clock, RateBudget(SWEEP_RATE, SWEEP_RATE, clock)), clock, log, SWEEP_MS)
 
 
 def main(argv=None):
@@ -28,17 +54,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     clock = SystemClock()
     log = JsonLog(sys.stdout, clock)
+    if args.sweep:
+        return run_sweep(args.config, clock, log)
     try:
         cfg = load(args.config)
-        key = None if args.dry_run else read_key(cfg.key_file)
+        key = None if args.dry_run else read_trade_key(cfg.key_file)
     except (ConfigError, KeyFileError, OSError) as e:
         log("refused", why=str(e))
-        return EXIT_CONFIG
-    if key is not None and key.scope != "trade":
-        log("refused", why="the key is not a trade key")
-        return EXIT_CONFIG
-    if not args.dry_run and not args.sweep and cfg.dead_man == "host" and not os.environ.get("WATCHDOG_USEC"):
-        log("refused", why="dead_man = host runs only under the systemd unit, with its watchdog and its sweep")
         return EXIT_CONFIG
     signalled = []
     for number in (signal.SIGTERM, signal.SIGINT):
@@ -46,8 +68,6 @@ def main(argv=None):
     timeout_s = cfg.request_timeout_ms / 1000
     budget = RateBudget(cfg.rate_per_second, cfg.rate_burst, clock)
     client = Client(cfg.base_url, key, UrllibTransport(timeout_s), clock, budget)
-    if args.sweep:
-        return sweep(client, clock, log, SWEEP_MS)
     outside = CoinbaseBook(cfg.outside_url, UrllibTransport(timeout_s, cfg.outside_ca or None), cfg.outside_max_age_ms)
     if cfg.cross_url:
         kraken = KrakenTicker(cfg.cross_url, UrllibTransport(timeout_s))
@@ -55,7 +75,12 @@ def main(argv=None):
     if args.dry_run:
         return dry_run(cfg, PaperExchange(client, budget), outside, clock, log, signalled, args.seconds)
     notify = notifier(os.environ)
-    notify("READY=1")
+    problem = host_problem(os.environ, os.getpid(), notify("READY=1")) if cfg.dead_man == "host" else None
+    if problem is not None:
+        log("refused", why=problem)
+        return EXIT_CONFIG
+    if cfg.dead_man != "host":
+        notify("READY=1")
     return Maker(cfg, client, outside, clock, log, lambda: bool(signalled), lambda: notify("WATCHDOG=1")).run()
 
 

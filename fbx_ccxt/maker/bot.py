@@ -75,7 +75,9 @@ class Maker:
         self.beat = beat
         self.mids = []
         self.jump_until_ms = 0
-        self.pull_owed = False
+        self.room = {}
+        self.unknown_seen = None
+        self.no_orders_until_ms = 0
         self.tokens_milli = cfg.place_budget_burst * 1000
         self.tokens_at_ms = clock.now_ms()
         self.next_state_ms = 0
@@ -215,11 +217,11 @@ class Maker:
         if self.unavailable_since is None:
             self.unavailable_since = now
         self.log("unavailable", why=why, for_ms=now - self.unavailable_since)
-        if (now == self.unavailable_since or self.pull_owed) and (self.live or self.unknown_place):
-            self.pull_owed = True
+        first_loss = self.unknown_place is not self.unknown_seen
+        self.unknown_seen = self.unknown_place
+        if self.live or (self.unknown_place and (now == self.unavailable_since or not first_loss)):
             try:
                 self.pull("exchange_unavailable")
-                self.pull_owed = False
             except (Refusal, TransportError) as e:
                 self.log("pull_failed", why=str(e))
         bound = self.cfg.max_unavailable_ms if self.cfg.dead_man == "exchange" else self.cfg.host_max_unavailable_ms
@@ -327,7 +329,6 @@ class Maker:
         if not isinstance(answer, dict) or answer.get("reply") not in ("accepted", "queued") or not isinstance(answer.get("order"), int):
             raise Stop(EXIT_FAULT, "a place answer this bot does not know", answer=answer)
         self.live[answer["order"]] = Live(answer["order"], q.side, q.price, q.lots, q.level)
-        self.spend_token()
         self.log("placed", order=answer["order"], side=q.side, price=q.price, lots=q.lots, client_id=client_id)
 
     def reconcile(self, orders):
@@ -454,7 +455,7 @@ class Maker:
             return None
         except (OSError, ValueError) as e:
             raise Stop(EXIT_FAULT, "the state file is unreadable", error=str(e)) from e
-        if not isinstance(state, dict) or not all(isinstance(state.get(k), int) for k in (*DAY_FIELDS, "tokens_milli", "tokens_at_ms")):
+        if not isinstance(state, dict) or not all(isinstance(state.get(k), int) for k in (*DAY_FIELDS, "tokens_milli", "tokens_at_ms", "no_orders_until_ms")):
             raise Stop(EXIT_FAULT, "the state file is not this bot's")
         return state
 
@@ -469,6 +470,7 @@ class Maker:
         if state is not None:
             self.tokens_milli = state["tokens_milli"]
             self.tokens_at_ms = state["tokens_at_ms"]
+            self.no_orders_until_ms = state["no_orders_until_ms"]
         self.refill_tokens()
 
     def refill_tokens(self):
@@ -479,13 +481,18 @@ class Maker:
             self.tokens_at_ms = now
 
     def spend_token(self):
-        self.tokens_milli = max(0, self.tokens_milli - 1000)
-        if self.day is not None:
-            self.day["places"] += 1
-            self.save_day()
+        self.tokens_milli -= 1000
+        self.day["places"] += 1
+        self.save_day()
+
+    def refund_token(self):
+        self.tokens_milli += 1000
+        self.day["places"] -= 1
 
     def may_place(self, level):
         self.refill_tokens()
+        if self.clock.now_ms() < self.no_orders_until_ms:
+            return False
         reserve = (len(self.table) - 1 - level) * (self.cfg.place_budget_burst // 10)
         return self.tokens_milli >= (reserve + 1) * 1000
 
@@ -493,7 +500,8 @@ class Maker:
         path = self.cfg.state_file
         fd = os.open(f"{path}.next", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({**self.day, "tokens_milli": self.tokens_milli, "tokens_at_ms": self.tokens_at_ms}, f)
+            json.dump({**self.day, "tokens_milli": self.tokens_milli, "tokens_at_ms": self.tokens_at_ms,
+                       "no_orders_until_ms": self.no_orders_until_ms}, f)
         os.replace(f"{path}.next", path)
 
     def why_cancel(self, o, mid, wanted, extra):
@@ -526,6 +534,7 @@ class Maker:
         usdt = balance.usdt_available + balance.usdt_reserved
         buy_room = buy_room_lots(btc, self.day["btc_sats"], 0, c.inventory_limit_lots)
         sell_room = sell_room_lots(btc, self.day["btc_sats"], 0, c.inventory_limit_lots, btc)
+        self.room = {"buy": buy_room, "sell": sell_room}
         buy_extra, sell_extra = skew_bp(btc - self.day["btc_sats"], c.inventory_limit_lots, c.skew_bp)
         extra = {"buy": buy_extra, "sell": sell_extra}
         wanted = {(q.side, q.level): q for q in quotes_for(mid, band[0], band[1], self.table, buy_room, sell_room, usdt, buy_extra, sell_extra)}
@@ -535,11 +544,8 @@ class Maker:
         for key, q in wanted.items():
             if key in kept or self.held(*key) or self.blocked(*key):
                 continue
-            if self.may_place(q.level):
+            if self.afford(q):
                 missing.append(q)
-            else:
-                self.log("budget_wait", side=q.side, level=q.level, place_tokens=self.tokens_milli // 1000)
-                self.hold(q.side, q.level, c.place_hold_ms)
         if not leaving and not missing:
             return
         if self.last_change_ms is not None and self.clock.now_ms() - self.last_change_ms < c.min_requote_ms:
@@ -574,8 +580,18 @@ class Maker:
         if into < self.cfg.phase_ms:
             self.clock.sleep((self.cfg.phase_ms - into) / 1000)
 
+    def afford(self, q):
+        if self.may_place(q.level):
+            return True
+        self.log("budget_wait", side=q.side, level=q.level, place_tokens=self.tokens_milli // 1000)
+        self.hold(q.side, q.level, self.cfg.place_hold_ms)
+        return False
+
     def place_quote(self, q):
         mine = [*self.live.values(), *self.cancelling.values()]
+        if sum(o.lots for o in mine if o.side == q.side) + q.lots > self.room[q.side]:
+            self.log("skip", why="inventory room, queued cancels included", side=q.side, price=q.price)
+            return
         if crosses(q.side, q.price, [(o.side, o.price) for o in mine]):
             self.log("skip", why="would cross an own order", side=q.side, price=q.price)
             return
@@ -588,16 +604,21 @@ class Maker:
             self.log("skip", why=cap, side=q.side, price=q.price)
             self.hold(q.side, q.level, self.cfg.place_hold_ms)
             return
+        if not self.afford(q):
+            return
         self.write_gate()
         self.wrote = True
         self.last_client_id = max(self.last_client_id + 1, self.clock.now_ms() * 1000)
         client_id = self.last_client_id
+        self.spend_token()
         try:
             answer = self.client.place(client_id, q.side, q.price, q.lots)
         except TransportError:
             self.unknown_place = (client_id, q)
             raise
         except Refusal as r:
+            if r.status < 500 or r.outcome == "not_applied":
+                self.refund_token()
             if r.status == 409 and self.skipped(r.code, q):
                 return
             if r.status == 409:
@@ -610,9 +631,8 @@ class Maker:
     def skipped(self, code, q):
         if code == "too_many_orders":
             self.tokens_milli = 0
-            for side in SIDES:
-                for level in range(len(self.table)):
-                    self.hold(side, level, ORDER_LIMIT_HOLD_MS)
+            self.no_orders_until_ms = self.clock.now_ms() + ORDER_LIMIT_HOLD_MS
+            self.save_day()
             self.log("place_hold", code=code, for_ms=ORDER_LIMIT_HOLD_MS)
             return True
         if code not in SKIP_PLACE:
@@ -662,7 +682,10 @@ class Maker:
         if not clean and code == EXIT_STOPPED:
             code = EXIT_FAULT
         timer = "left armed: it lapses and cancels anything left" if self.deadline_ms is not None else "never armed"
-        if self.day is not None:
-            self.save_day()
+        try:
+            if self.day is not None:
+                self.save_day()
+        except OSError as e:
+            self.log("state_not_saved", why=type(e).__name__)
         self.log("stopped", exit=code, cancel_all_sent=sent, no_open_orders=clean, timer=timer)
         return code

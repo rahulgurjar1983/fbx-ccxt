@@ -146,12 +146,27 @@ def validate(c):
     return c
 
 
-def load(path):
+def read_toml(path):
     try:
         with open(path, "rb") as f:
-            values = tomllib.load(f)
+            return tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError) as e:
         raise ConfigError(f"{path}: {e}") from e
+
+
+def sweep_settings(path):
+    values = read_toml(path)
+    base_url, key_file = values.get("base_url"), values.get("key_file")
+    if not isinstance(base_url, str) or not isinstance(key_file, str):
+        raise ConfigError("base_url and key_file must be set")
+    try:
+        return check_base(base_url), key_file
+    except ValueError as e:
+        raise ConfigError(str(e)) from e
+
+
+def load(path):
+    values = read_toml(path)
     known = {f.name for f in dataclasses.fields(Config)}
     unknown = sorted(set(values) - known)
     if unknown:
