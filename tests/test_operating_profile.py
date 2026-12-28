@@ -160,6 +160,20 @@ class DeadMan(unittest.TestCase):
         self.assertLess(max(b - a for a, b in zip(beats, beats[1:])), 15_000)
         self.assertGreater(len(beats), 5)
 
+    def test_a_long_retry_after_does_not_starve_the_watchdog(self):
+        rig = rig_for(self)
+        beats = []
+        rig.maker.beat = lambda: beats.append(rig.clock.now_ms())
+        rig.at(8, lambda: rig.fx.force("GET", "/v1/orders/open", 429, {"code": "rate"}, {"Retry-After": "3600"}))
+        self.assertEqual(rig.run(200), EXIT_STOPPED)
+        self.assertLess(max(b - a for a, b in zip(beats, beats[1:])), 90_000)
+
+    def test_a_missing_service_manager_socket_does_not_break_the_shutdown(self):
+        rig = rig_for(self)
+        rig.maker.beat = lambda: notifier({"NOTIFY_SOCKET": "/nonexistent/notify"})("WATCHDOG=1")
+        self.assertEqual(rig.run(10), EXIT_STOPPED)
+        self.assertEqual(rig.fx.orders, {})
+
     def test_the_watchdog_message_reaches_the_service_managers_socket(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "notify")
@@ -239,9 +253,10 @@ class Inventory(unittest.TestCase):
         rig = rig_for(self)
         rig.at(8, lambda: setattr(rig.fx, "btc", rig.fx.btc + 200 * SATS_PER_LOT))
         seen = {}
-        rig.at(18, lambda: seen.update(bid=prices(rig, "buy")[-1], ask=prices(rig, "sell")[0]))
+        rig.at(18, lambda: seen.update(bids=prices(rig, "buy"), asks=prices(rig, "sell")))
         self.assertEqual(rig.run(20), EXIT_STOPPED)
-        self.assertEqual(seen, {"bid": bid_at(MID, 12 + 15), "ask": ask_at(MID, 12)})
+        self.assertEqual(seen["asks"], [ask_at(MID, b) for b in (12, 25, 50)])
+        self.assertEqual(seen["bids"], [bid_at(MID, b) for b in (50, 12 + 15, 25)])
 
     def test_at_the_inventory_limit_only_the_reducing_side_is_quoted(self):
         rig = rig_for(self)
@@ -269,6 +284,14 @@ class Faucet(unittest.TestCase):
         self.assertEqual(rig.run(120), EXIT_STOPPED)
         self.assertEqual(rig.fx.faucet_claims, 1)
         self.assertIn("faucet_used", rig.out.getvalue())
+
+    def test_a_claim_with_a_lost_answer_is_settled_from_the_balance_and_not_sent_again(self):
+        rig = rig_for(self)
+        rig.fx.usdt, rig.fx.btc = 0, 0
+        rig.fx.lose_next = ("POST", "/v1/faucet")
+        self.assertEqual(rig.run(30), EXIT_STOPPED)
+        [settled] = events(rig, "faucet_settled")
+        self.assertEqual((rig.fx.faucet_claims, settled["usdt_micros"], settled["btc_sats"]), (1, 10_000_000_000, 10_000_000))
 
     def test_a_full_balance_claims_nothing(self):
         rig = rig_for(self)
