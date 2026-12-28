@@ -1,3 +1,4 @@
+import contextlib
 import socket
 
 
@@ -8,7 +9,7 @@ def notifier(env):
     address = "\0" + path[1:] if path.startswith("@") else path
 
     def send(text):
-        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC) as s:
+        with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC) as s:
             s.connect(address)
             s.sendall(text.encode())
 

@@ -1,5 +1,5 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 BP = 10_000
 SATS_PER_LOT = 10_000
@@ -12,7 +12,7 @@ class Quote:
     side: str
     price: int
     lots: int
-    level: int = 0
+    level: int = field(default=0, compare=False)
 
 
 @dataclass(frozen=True)

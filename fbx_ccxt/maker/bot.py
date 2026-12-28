@@ -18,6 +18,7 @@ GONE = {"unknown_order", "already_filled", "already_cancelled", "already_expired
 SKIP_PLACE = {"collar", "funds", "no_reference", "too_many_open", "book_full", "outcome_pending"}
 ORDER_LIMIT_HOLD_MS = 1_800_000
 DAY_MS = 86_400_000
+RETRY_MAX_S = 30
 FAUCET_ASKED, FAUCET_DONE = 2, 1
 DAY_FIELDS = ("equity_micro", "btc_sats", "usdt_micros", "places", "fills", "fill_lots", "faucet", "claim_usdt", "claim_btc")
 
@@ -197,7 +198,7 @@ class Maker:
             self.log("rate_limited", strikes=self.strikes, retry_after=r.retry_after)
             if self.strikes >= self.cfg.max_rate_strikes:
                 raise Stop(EXIT_FAULT, "rate limited repeatedly", strikes=self.strikes)
-            self.clock.sleep(r.retry_after if r.retry_after is not None else min(30, 2 ** self.strikes))
+            self.clock.sleep(min(RETRY_MAX_S, r.retry_after if r.retry_after is not None else 2 ** self.strikes))
             return
         if r.status == 409 and r.code == "queue_full":
             self.strikes += 1
@@ -648,7 +649,7 @@ class Maker:
                 self.log("cancel_all_failed", status=r.status, code=r.code, outcome=r.outcome)
                 if r.status != 429 and r.outcome != "not_applied":
                     break
-                self.clock.sleep(r.retry_after if r.retry_after is not None else min(5, 2 ** attempt))
+                self.clock.sleep(min(5, r.retry_after if r.retry_after is not None else 2 ** attempt))
             except TransportError as e:
                 self.log("cancel_all_failed", why=str(e))
                 break
