@@ -1,0 +1,42 @@
+base_url = "https://pilot.fbatchex.com"
+environment = "certification"
+key_file = "/home/fbxmaker/.config/fbx-maker/key.json"
+state_file = "/home/fbxmaker/.local/state/fbx-maker/day.json"
+stop_file = "/home/fbxmaker/.local/state/fbx-maker/STOP"
+dead_man = "exchange"
+dead_man_exception = ""
+
+levels = 3
+offsets_bp = [12, 25, 50]
+sizes_lots = [20, 50, 100]
+near_bp = [3, 6, 12]
+far_bp = [36, 75, 150]
+refill_pct = 50
+skew_bp = 30
+max_open_orders = 8
+max_notional_usdt = 3000
+inventory_limit_lots = 400
+loss_limit_usdt = 300
+
+outside_url = "https://api.exchange.coinbase.com/products/BTC-USDT/book?level=1"
+outside_max_age_ms = 5000
+cross_url = "https://api.kraken.com/0/public/Ticker?pair=XBTUSDT"
+cross_apart_bp = 50
+divergence_stop_bp = 100
+divergence_resume_bp = 50
+jump_bp = 100
+jump_window_ms = 60000
+jump_pause_ms = 120000
+
+place_budget_day = 1600
+place_budget_burst = 200
+loop_ms = 500
+min_requote_ms = 500
+rate_per_second = 6
+rate_burst = 5
+faucet = true
+state_every_ms = 3600000
+
+timer_ms = 30000
+rearm_every_ms = 10000
+rearm_margin_ms = 10000
