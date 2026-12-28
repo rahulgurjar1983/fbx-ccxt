@@ -105,6 +105,8 @@ class FakeExchange:
         self.self_trade_refusals = 0
         self.natural_429 = 0
         self.lapses = 0
+        self.faucet_claims = 0
+        self.faucet_used = False
         clock.hooks.append(self.tick)
 
     def force(self, method, path, status, body, headers=None, times=1):
@@ -248,6 +250,14 @@ class FakeExchange:
             return self.cancel(int(path.rsplit("/", 1)[1]))
         if method == "POST" and path == "/v1/orders/cancel-after":
             return self.cancel_after(body, parsed)
+        if method == "POST" and path == "/v1/faucet":
+            self.faucet_claims += 1
+            if self.faucet_used:
+                return self.refuse(409, "faucet_used")
+            self.faucet_used = True
+            self.usdt += 10_000_000_000
+            self.btc += 10_000_000
+            return self.answer(200, {"reply": "done"})
         return self.refuse(404, "not_found")
 
     def markets(self):

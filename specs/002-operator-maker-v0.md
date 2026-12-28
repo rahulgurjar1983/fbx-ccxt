@@ -97,3 +97,33 @@ the bot is killed; after the deadline the exchange has cancelled its orders and 
    `deploy/README.md`, before the bot runs; the outside price beside ours (E2) is a gate too.
 6. P3, shutdown resent cancel-all blind: fixed. One cancel-all (again only after a 429 or a
    `not_applied` refusal), then open orders are read before any other.
+
+## 7. The operating profile (2026-12-29)
+
+Sections 3 to 5 stand, except where this section says otherwise. It applies when `offsets_bp` is set.
+
+**Why each order moves alone.** Rule 9 makes a lone aggressor pay its own limit, so whoever sees a
+stale ask bids exactly that ask: a stale quote loses its distance past the fair price. An order
+must therefore leave before the mid reaches it, and the exchange takes 2,000 new orders a day from
+one account. Replayed over 14 days of one-minute Coinbase BTC-USD candles to 2026-12-28, one
+ladder of 5, 15 and 40 bp needs a median of 2,528 to 5,067 orders a day. At 12, 25 and 50 bp with
+`near_bp` 3, 6, 12 and `far_bp` three times the offset it needs a median of 807 and at most 1,486.
+Coinbase's own BTC-USDT spread was about 7 bp, so its mid is not known more finely than that.
+
+**Rules added.**
+
+| Rule | Behaviour |
+| --- | --- |
+| Replace | An order whose distance from the mid leaves (`near`, `far`) is cancelled, then placed at its offset. The others keep their place. |
+| Budget | A persisted allowance of 1,600 orders a day and 200 at once. When short, inner orders wait first; a threatened order is always cancelled. `too_many_orders` stops new orders for 30 minutes. Amends do not count at the exchange, and are not used to pass a limit that protects its snapshots. |
+| Fast move | 1% inside a minute: pull, wait two minutes. |
+| Second source | Kraken's BTC-USDT mid within 0.5% and under 15 s old, or no quotes. |
+| Inventory | The side that adds inventory moves away by up to 30 bp, then stops at 0.04 BTC. |
+| Loss | Trading loss only: the day's starting coins are marked at today's price too. |
+| Outage | Any 5xx is waited out for five minutes with the pull retried, then exit 3. |
+| Faucet | One claim a UTC day when low, with no order open; the credit is neither profit nor inventory. |
+| Dead man | `exchange` (default): no timer, no quotes. `host`: only with a written exception, only under the systemd unit, whose watchdog and `ExecStopPost` sweep cancel all. It does not cover loss of power or line. |
+| Size | 0.017 BTC a side, over plan 1zl 6.3's 0.005 BTC: asked for on 2026-12-29 so several small users can trade. |
+
+**Checks.** `tests/test_operating_profile.py`, one outcome a test. `--dry-run` runs the same bot on
+paper from the live public prices.
