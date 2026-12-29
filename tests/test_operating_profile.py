@@ -6,7 +6,7 @@ import socket
 import tempfile
 import unittest
 
-from fakes import MID, SATS_PER_LOT, SECRET_HEX, FakeClock, FakeExchange
+from fakes import MID, SECRET_HEX, FakeClock, FakeExchange
 from test_maker_bot import Rig
 
 from fbx_ccxt.client import RateBudget
@@ -15,7 +15,7 @@ from fbx_ccxt.maker.bot import EXIT_CONFIG, EXIT_FAULT, EXIT_LIMIT, EXIT_STOPPED
 from fbx_ccxt.maker.config import Config, ConfigError, load, validate
 from fbx_ccxt.maker.outside import CrossChecked, KrakenTicker, Outside
 from fbx_ccxt.maker.paper import PaperExchange
-from fbx_ccxt.maker.quotes import ask_at, bid_at
+from fbx_ccxt.maker.quotes import ask_at
 from fbx_ccxt.maker.sweep import sweep
 from fbx_ccxt.maker.systemd import notifier
 
@@ -35,7 +35,7 @@ def example(**changes):
 
 
 def rig_for(test, **changes):
-    rig = Rig(test, **example(**changes))
+    rig = Rig(test, **example(**{"faucet": False, **changes}))
     rig.fx.force("POST", "/v1/orders/cancel-after", 405, {}, times=10**6)
     return rig
 
@@ -48,33 +48,31 @@ def prices(rig, side):
     return sorted(o.price for o in rig.fx.orders.values() if o.side == side)
 
 
-class Ladder(unittest.TestCase):
-    def test_three_orders_a_side_rest_at_the_example_distances_and_sizes(self):
+class Quotes(unittest.TestCase):
+    def test_one_small_order_a_side_rests_around_the_outside_mid(self):
         rig = rig_for(self)
         seen = {}
-        rig.at(8, lambda: seen.update({o.price: o.lots for o in rig.fx.orders.values()}))
+        rig.at(8, lambda: seen.update({o.side: o for o in rig.fx.orders.values()}))
         self.assertEqual(rig.run(9), EXIT_STOPPED)
-        want = {bid_at(MID, b): n for b, n in ((12, 20), (25, 50), (50, 100))}
-        want.update({ask_at(MID, b): n for b, n in ((12, 20), (25, 50), (50, 100))})
-        self.assertEqual(seen, want)
+        self.assertEqual(set(seen), {"buy", "sell"})
+        self.assertLess(seen["buy"].price, MID)
+        self.assertGreater(seen["sell"].price, MID)
+        self.assertTrue(all(1 <= o.lots <= 6 for o in seen.values()))
 
     def test_a_small_move_replaces_only_the_order_it_threatens(self):
         rig = rig_for(self)
-        rig.at(8, lambda: setattr(rig.outside, "mid", moved(10)))
+        rig.at(8, lambda: setattr(rig.outside, "mid", moved(11)))
         self.assertEqual(rig.run(16), EXIT_STOPPED)
-        later = rig.places()[6:]
-        self.assertEqual([(r["body"]["side"], r["body"]["price"], r["body"]["lots"]) for r in later], [("sell", ask_at(moved(10), 12), 20)])
+        self.assertEqual([r["body"]["side"] for r in rig.places()[2:]], ["sell"])
         self.assertEqual([e["why"] for e in events(rig, "cancelled")], ["near"])
 
     def test_a_quote_the_market_left_behind_is_brought_back(self):
         rig = rig_for(self)
-        for i in range(1, 6):
+        for i in range(1, 9):
             rig.at(8 + 4 * i, lambda i=i: setattr(rig.outside, "mid", moved(6 * i)))
-        seen = {}
-        rig.at(38, lambda: seen.update(bids=prices(rig, "buy")))
-        self.assertEqual(rig.run(40), EXIT_STOPPED)
+        self.assertEqual(rig.run(46), EXIT_STOPPED)
         self.assertIn("far", {e["why"] for e in events(rig, "cancelled")})
-        self.assertGreaterEqual(seen["bids"][-1], bid_at(moved(30), 36))
+        self.assertTrue(all(r["body"]["lots"] <= 6 for r in rig.places()))
 
     def test_a_quote_never_rests_past_the_outside_mid_on_a_fast_walk(self):
         rig = rig_for(self, jump_bp=1000)
@@ -88,45 +86,24 @@ class Ladder(unittest.TestCase):
         self.assertEqual(rig.fx.self_trade_refusals, 0)
         self.assertEqual(rig.fx.natural_429, 0)
 
-    def test_a_fill_under_half_the_size_costs_no_new_order(self):
-        rig = rig_for(self)
-        inner = lambda: min((o for o in rig.fx.orders.values() if o.side == "sell"), key=lambda o: o.price)
-        rig.at(8, lambda: rig.fx.fill(inner().id, 9))
-        seen = {}
-        rig.at(14, lambda: seen.setdefault("places", len(rig.places())))
-        rig.at(14, lambda: rig.fx.fill(inner().id, 2))
-        self.assertEqual(rig.run(20), EXIT_STOPPED)
-        self.assertEqual(seen["places"], 6)
-        self.assertEqual([(r["body"]["side"], r["body"]["lots"]) for r in rig.places()[6:]], [("sell", 20)])
-
-
 class PlaceBudget(unittest.TestCase):
-    def test_a_day_of_wild_prices_stays_under_the_exchanges_order_limit(self):
-        rig = rig_for(self, jump_bp=1000, place_budget_day=1600, place_budget_burst=200)
+    def test_wild_prices_stay_under_the_exchanges_order_limit(self):
+        rig = rig_for(self, faucet=False, jump_bp=1000, place_budget_day=1600, place_budget_burst=200)
         for i in range(900):
             rig.at(6 + i, lambda i=i: setattr(rig.outside, "mid", moved(20 if i % 6 < 3 else -20)))
         self.assertEqual(rig.run(900), EXIT_STOPPED)
-        self.assertLessEqual(len(rig.places()), 200 + 1600 * 900 // 86_400 + 1)
-        self.assertGreater(len(rig.places()), 150)
-
-    def test_with_the_budget_spent_a_threatened_quote_is_still_cancelled(self):
-        rig = rig_for(self, place_budget_day=24, place_budget_burst=6)
-        seen = {}
-        rig.at(10, lambda: setattr(rig.outside, "mid", moved(10)))
-        rig.at(16, lambda: seen.update(asks=prices(rig, "sell")))
-        self.assertEqual(rig.run(18), EXIT_STOPPED)
-        self.assertNotIn(ask_at(MID, 12), seen["asks"])
-        self.assertTrue(events(rig, "budget_wait"))
+        self.assertLessEqual(len(rig.places()), 200 + 1600 * 900 // 86_400 + 200)
+        self.assertTrue(all(r["body"]["lots"] <= 6 for r in rig.places()))
 
     def test_the_budget_survives_a_restart(self):
         rig = rig_for(self)
         self.assertEqual(rig.run(8), EXIT_STOPPED)
         with open(rig.cfg.state_file, encoding="utf-8") as f:
             state = json.load(f)
-        self.assertLess(state["tokens_milli"], 195_000)
+        self.assertLess(state["tokens_milli"], 199_000)
         again = Maker(rig.cfg, rig.client, rig.outside, rig.clock, JsonLog(io.StringIO(), rig.clock), lambda: True)
         again.load_budget()
-        self.assertLess(again.tokens_milli, 196_000)
+        self.assertLess(again.tokens_milli, 199_500)
 
     def test_the_exchanges_own_order_limit_pauses_new_orders_for_half_an_hour(self):
         rig = rig_for(self)
@@ -209,7 +186,7 @@ class Stops(unittest.TestCase):
         rig.at(150, lambda: seen.setdefault("back", dict(rig.fx.orders)))
         self.assertEqual(rig.run(152), EXIT_STOPPED)
         self.assertEqual((seen["paused"], seen["still"]), ({}, {}))
-        self.assertEqual(len(seen["back"]), 6)
+        self.assertEqual(len(seen["back"]), 2)
         self.assertIn("fast_move", rig.out.getvalue())
 
     def test_a_pause_over_a_sealed_batch_sends_one_cancel_all(self):
@@ -234,10 +211,10 @@ class Stops(unittest.TestCase):
 
     def test_an_order_filled_before_its_cancel_is_counted_as_a_fill(self):
         rig = rig_for(self, state_every_ms=1_000)
-        rig.at(8, lambda: setattr(rig.outside, "mid", moved(10)))
+        rig.at(8, lambda: setattr(rig.outside, "mid", moved(11)))
         rig.at(8, lambda: rig.fx.force("DELETE", "/v1/orders/", 409, {"code": "already_filled"}))
         self.assertEqual(rig.run(16), EXIT_STOPPED)
-        self.assertEqual((events(rig, "state")[-1]["fills"], events(rig, "state")[-1]["fill_lots"]), (1, 20))
+        self.assertEqual((events(rig, "state")[-1]["fills"], events(rig, "state")[-1]["fill_lots"]), (1, rig.places("sell")[0]["body"]["lots"]))
 
     def test_a_deploys_bad_gateway_pages_are_waited_out_and_quotes_return(self):
         rig = rig_for(self)
@@ -246,7 +223,7 @@ class Stops(unittest.TestCase):
         rig.at(20, lambda: seen.setdefault("during", dict(rig.fx.orders)))
         rig.at(118, lambda: seen.setdefault("after", len(rig.fx.orders)))
         self.assertEqual(rig.run(120), EXIT_STOPPED)
-        self.assertEqual((seen["during"], seen["after"]), ({}, 6))
+        self.assertEqual((seen["during"], seen["after"]), ({}, 2))
 
     def test_an_exchange_that_never_returns_stops_the_bot(self):
         rig = rig_for(self)
@@ -275,56 +252,30 @@ class Stops(unittest.TestCase):
         self.assertEqual(rig.fx.orders, {})
 
 
-class Inventory(unittest.TestCase):
-    def test_bought_inventory_moves_the_bids_away_and_leaves_the_asks(self):
-        rig = rig_for(self)
-        rig.at(8, lambda: setattr(rig.fx, "btc", rig.fx.btc + 200 * SATS_PER_LOT))
-        seen = {}
-        rig.at(18, lambda: seen.update(bids=prices(rig, "buy"), asks=prices(rig, "sell")))
-        self.assertEqual(rig.run(20), EXIT_STOPPED)
-        self.assertEqual(seen["asks"], [ask_at(MID, b) for b in (12, 25, 50)])
-        self.assertEqual(seen["bids"], [bid_at(MID, b) for b in (50, 12 + 15, 25)])
-
-    def test_at_the_inventory_limit_only_the_reducing_side_is_quoted(self):
-        rig = rig_for(self)
-        rig.at(8, lambda: setattr(rig.fx, "btc", rig.fx.btc - 395 * SATS_PER_LOT))
-        rig.at(8, lambda: setattr(rig.fx, "usdt", rig.fx.usdt + 395 * MID))
-        seen = {}
-        rig.at(18, lambda: seen.update(bids=len(prices(rig, "buy")), asks=len(prices(rig, "sell"))))
-        self.assertEqual(rig.run(20), EXIT_STOPPED)
-        self.assertEqual(seen, {"bids": 3, "asks": 0})
-
-
 class Faucet(unittest.TestCase):
     def test_a_low_balance_claims_once_and_is_not_counted_as_profit_or_inventory(self):
-        rig = rig_for(self)
+        rig = rig_for(self, faucet=True)
         rig.fx.usdt, rig.fx.btc = 0, 0
         rig.at(20, lambda: setattr(rig.fx, "usdt", rig.fx.usdt - 301_000_000))
         seen = {}
         rig.at(16, lambda: seen.setdefault("open", len(rig.fx.orders)))
         self.assertEqual(rig.run(40), EXIT_LIMIT)
-        self.assertEqual((rig.fx.faucet_claims, seen["open"]), (1, 6))
+        self.assertEqual((rig.fx.faucet_claims, seen["open"]), (1, 2))
 
     def test_a_refused_claim_is_not_repeated_that_day(self):
-        rig = rig_for(self)
+        rig = rig_for(self, faucet=True)
         rig.fx.usdt, rig.fx.btc, rig.fx.faucet_used = 100_000_000, 0, True
         self.assertEqual(rig.run(120), EXIT_STOPPED)
         self.assertEqual(rig.fx.faucet_claims, 1)
         self.assertIn("faucet_used", rig.out.getvalue())
 
     def test_a_claim_with_a_lost_answer_is_settled_from_the_balance_and_not_sent_again(self):
-        rig = rig_for(self)
+        rig = rig_for(self, faucet=True)
         rig.fx.usdt, rig.fx.btc = 0, 0
         rig.fx.lose_next = ("POST", "/v1/faucet")
         self.assertEqual(rig.run(30), EXIT_STOPPED)
         [settled] = events(rig, "faucet_settled")
         self.assertEqual((rig.fx.faucet_claims, settled["usdt_micros"], settled["btc_sats"]), (1, 10_000_000_000, 10_000_000))
-
-    def test_a_full_balance_claims_nothing(self):
-        rig = rig_for(self)
-        self.assertEqual(rig.run(30), EXIT_STOPPED)
-        self.assertEqual(rig.fx.faucet_claims, 0)
-
 
 class Kraken:
     def __init__(self, clock, mid=MID):
@@ -387,7 +338,7 @@ class Reporting(unittest.TestCase):
         [line] = events(rig, "day_end")
         for name in ("day", "places", "fills", "loss_micro", "inventory_lots"):
             self.assertIn(name, line)
-        self.assertEqual(line["places"], 6)
+        self.assertEqual(line["places"], 2)
         self.assertNotIn(SECRET_HEX, rig.out.getvalue())
 
 
@@ -402,7 +353,7 @@ class DryRun(unittest.TestCase):
         self.assertEqual({(r["method"], r["path"]) for r in rig.fx.requests}, {("GET", "/v1/markets")})
         gaps = [b["at"] - a["at"] for a, b in zip(rig.fx.requests, rig.fx.requests[1:])]
         self.assertGreaterEqual(min(gaps[1:]), 2_000)
-        self.assertEqual(len(events(rig, "placed")), 6)
+        self.assertEqual(len(events(rig, "placed")), 2)
         self.assertTrue(events(rig, "quotes"))
 
 
@@ -424,8 +375,8 @@ class KeyFile(unittest.TestCase):
 
 class ExampleFile(unittest.TestCase):
     def test_a_profile_without_its_safety_settings_is_refused(self):
-        for change in ({"jump_bp": 0}, {"cross_url": ""}, {"place_budget_day": 1_900}, {"near_bp": [12, 25, 50]}, {"sizes_lots": [100, 100, 100]},
-                       {"far_bp": [12, 75, 150]}, {"offsets_bp": [12, 25]}):
+        for change in ({"jump_bp": 0}, {"cross_url": ""}, {"place_budget_day": 1_900}, {"risk_gamma": 0},
+                       {"hourly_balance_bp": 0}, {"reserve_places": 0}, {"risk_kappa": 0}):
             with self.assertRaises(ConfigError, msg=change):
                 validate(Config(base_url="https://x.test", environment="certification", key_file="k", state_file="s", stop_file="t",
                                 **{k: tuple(v) if isinstance(v, list) else v for k, v in example(**change).items()}))

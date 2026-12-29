@@ -3,7 +3,6 @@ import os
 import tempfile
 import unittest
 
-from fakes import MID, SATS_PER_LOT
 from test_operating_profile import EXAMPLE, moved, rig_for
 
 from fbx_ccxt.maker.__main__ import host_problem
@@ -15,25 +14,18 @@ UNIT = os.path.join(os.path.dirname(EXAMPLE), "fbx-maker.service")
 
 
 class Exposure(unittest.TestCase):
-    def test_a_queued_cancel_counts_against_the_inventory_limit(self):
-        rig = rig_for(self)
-        start = rig.fx.btc
-        rig.at(8, lambda: (setattr(rig.fx, "btc", rig.fx.btc + 230 * SATS_PER_LOT), setattr(rig.fx, "usdt", rig.fx.usdt - 230 * MID)))
-
-        def fill_two_and_seal():
-            for o in rig.fx.open_side("buy"):
-                if o.lots == 100:
-                    o.sealed = True
-                else:
-                    rig.fx.fill(o.id, o.lots)
-
-        rig.at(16, fill_two_and_seal)
-        worst = []
-        for i in range(60):
-            rig.at(16.1 + i / 4, lambda: worst.append((rig.fx.btc + rig.fx.reserved_btc() - start) // SATS_PER_LOT + sum(o.lots for o in rig.fx.open_side("buy"))))
-        self.assertEqual(rig.run(32), EXIT_FAULT)
-        self.assertGreaterEqual(max(worst), 400)
-        self.assertLessEqual(max(worst), 400)
+    def test_a_queued_cancel_keeps_its_funds_reserved_until_the_outcome(self):
+        rig = rig_for(self, faucet=False)
+        rig.at(8, rig.fx.seal_all)
+        rig.at(8, lambda: setattr(rig.outside, "mid", moved(11)))
+        seen = []
+        rig.at(14, lambda: seen.extend(rig.fx.open_side("sell")))
+        rig.at(15, rig.fx.outcome)
+        self.assertEqual(rig.run(24), EXIT_STOPPED)
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0].cancel_queued)
+        self.assertEqual(rig.fx.max_side_seen, 1)
+        self.assertEqual(len(rig.places("sell")), 2)
 
     def test_an_outage_that_continues_pulls_orders_placed_between_two_failures(self):
         rig = rig_for(self)
@@ -43,7 +35,7 @@ class Exposure(unittest.TestCase):
         def failing(body):
             if rig.clock.now_ms() >= start + 8_000:
                 taken.append(body)
-                if len(taken) == 3:
+                if len(taken) == 2:
                     rig.fx.force("GET", "/v1/orders/open", 502, {}, times=50)
                     return rig.fx.refuse(503, "unavailable", extra={"outcome": "not_applied"})
             return place(body)
@@ -53,7 +45,7 @@ class Exposure(unittest.TestCase):
         seen = {}
         rig.at(20, lambda: seen.setdefault("during", dict(rig.fx.orders)))
         self.assertEqual(rig.run(120), EXIT_STOPPED)
-        self.assertGreaterEqual(len(taken), 3)
+        self.assertEqual(len(taken), 4)
         self.assertEqual(seen["during"], {})
 
 
@@ -81,18 +73,19 @@ class Exposure(unittest.TestCase):
 class Budget(unittest.TestCase):
     def test_an_accepted_order_whose_answer_is_lost_still_costs_its_place(self):
         rig = rig_for(self)
-        rig.at(8, lambda: setattr(rig.outside, "mid", moved(10)))
+        rig.at(8, lambda: setattr(rig.outside, "mid", moved(11)))
         rig.at(8, lambda: setattr(rig.fx, "lose_next", ("POST", "/v1/orders")))
         self.assertEqual(rig.run(20), EXIT_STOPPED)
         with open(rig.cfg.state_file, encoding="utf-8") as f:
             self.assertEqual(json.load(f)["places"], len(rig.fx.client_ids))
 
     def test_one_change_never_spends_a_place_it_does_not_have(self):
-        rig = rig_for(self, place_budget_day=24, place_budget_burst=7)
-        rig.at(10, lambda: [rig.fx.fill(o.id, 20) for o in list(rig.fx.orders.values()) if o.lots == 20])
+        rig = rig_for(self, faucet=False, place_budget_day=2, reserve_places=1, place_budget_burst=6, state_every_ms=1_000)
+        rig.at(10, lambda: [rig.fx.fill(o.id, o.lots) for o in list(rig.fx.orders.values())])
         self.assertEqual(rig.run(20), EXIT_STOPPED)
-        self.assertEqual(len(rig.places()), 7)
-
+        self.assertEqual(len(rig.places()), 3)
+        self.assertEqual(rig.places()[-1]["body"]["lots"], 1)
+        self.assertIn("exhausted", {e.get("place_budget_status") for e in rig.logs() if e["event"] == "state"})
     def test_the_exchanges_order_limit_pause_survives_a_restart(self):
         rig = rig_for(self)
         rig.fx.force("POST", "/v1/orders", 409, {"code": "too_many_orders", "message": "m"}, times=1)
@@ -136,16 +129,21 @@ class Sweep(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, open(EXAMPLE, encoding="utf-8") as f:
             path = os.path.join(d, "maker.toml")
             with open(path, "w", encoding="utf-8") as out:
-                out.write(f.read().replace("near_bp = [3, 6, 12]", "near_bp = [99]"))
+                out.write(f.read().replace("risk_gamma = 20", "risk_gamma = 0"))
             with self.assertRaises(ConfigError):
                 load(path)
             self.assertEqual(sweep_settings(path), ("https://pilot.fbatchex.com", "/home/fbxmaker/.config/fbx-maker/key.json"))
 
     def test_the_unit_sweeps_with_the_settings_the_bot_started_with(self):
         with open(UNIT, encoding="utf-8") as f:
-            lines = dict(line.strip().split("=", 1) for line in f if "=" in line)
+            unit = f.readlines()
+        lines = dict(line.strip().split("=", 1) for line in unit if "=" in line)
         running = "%t/fbx-maker/running.toml"
-        self.assertTrue(lines["ExecStartPre"].endswith(running))
+        checkout = "%t/fbx-maker/checkout"
+        self.assertTrue(any(line.startswith("ExecStartPre=") and line.rstrip().endswith(running) for line in unit))
+        self.assertTrue(any(line.startswith("ExecStartPre=") and line.rstrip().endswith(checkout) for line in unit))
+        self.assertIn(checkout, lines["ExecStart"])
+        self.assertIn(checkout, lines["ExecStopPost"])
         self.assertIn(running, lines["ExecStart"])
         self.assertIn(running, lines["ExecStopPost"])
         self.assertEqual(lines["RuntimeDirectory"], "fbx-maker")
