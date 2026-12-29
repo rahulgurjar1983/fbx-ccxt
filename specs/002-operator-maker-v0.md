@@ -134,3 +134,42 @@ cancels before it reads, asks once for a queued cancel, and needs only the addre
 outage that continues pulls again; an order is paid for before it is sent, and checked one by one;
 a loss stop stays final on a full disk; the host gate needs a working notify socket; the
 order-limit pause survives a restart.
+
+## 8. Plan for inventory-aware operating quotes
+
+This replaces section 7's ladder on the operator profile, including installed files with
+`offsets_bp`. It keeps the price, loss, watchdog and stop gates of sections 3 and 7.
+
+- Price. The [Hummingbot strategy documentation](https://hummingbot.org/strategies/v1-strategies/avellaneda-market-making/)
+  and the [Avellaneda–Stoikov paper](https://math.nyu.edu/~avellane/HighFrequencyTrading.pdf)
+  give the inventory adjustment and spread model. In units of the outside mid, set
+  `q = 2 × BTC value / portfolio value − 1`, `v = max(0.005², Σ(log price change)² × 1 h / elapsed)`,
+  `reservation = mid × (1 − q × γ × v)`, and
+  `half-spread = mid × max(0.0012, γ × v / 2 + ln(1 + γ/κ) / γ)`.
+  Use a 30-minute rolling sample, one price per five seconds, a one-hour risk horizon,
+  `γ = 20` and fixed `κ = 1,000` until the exchange supplies public depth. Place one order per
+  side around the reservation price, rounded outwards and at least one tick off the mid. Keep
+  a 3 bp minimum distance on each side where the collar permits.
+- Size. Each UTC hour budgets 2% of each asset held, in lots of BTC or affordable BTC.
+  Normal quotes use up to 1% of the asset held, the unspent budget and at most six lots.
+  At a 50/50 portfolio the model asks for four lots per side. The size tilts to one lot on
+  the light side and six on the heavy side at a 25 percentage point imbalance. Fills consume
+  the budget. With the budget spent, keep quoting one lot and move it 5 bp farther out for
+  each additional observed fill, to the outer collar edge. The hourly state survives restart.
+- Allowance. The normal order bucket earns 1,600 places per day with a 200-place burst.
+  Pause discretionary changes as the bucket runs low. Reserve up to 200 further daily
+  places for missing minimum quotes, with an absolute local cap of 1,800 places per UTC day.
+  When out of places, retain safe resting orders and log the hold. A safety pull still takes
+  precedence. A fill, queued cancel or API refusal can leave a temporary gap while the bot
+  waits for the next eligible write. Funding below one exchange lot cannot back a quote.
+- Funding. Try at the start of each UTC day and retry transient failures when low, respecting
+  API retry times. A confirmed claim or `faucet_used` schedules the next UTC day. Keep orders
+  resting during a claim. Credit the loss baseline from confirmed balance increases when order
+  activity allows attribution. State lines show both balances and the next possible claim.
+- Deploy. A systemd user timer fetches `main` every five minutes. Test a fresh checkout, publish
+  the tested commit and restart the running bot. The active process and shutdown sweep use
+  the same release. See `deploy/README.md` for the one-time setup.
+
+Verify with `python3 -m unittest discover -s tests -v`. The acceptance example is a stale
+buyer repeatedly filling the ask. The bid stays up, normal ask size falls to one lot as the
+hourly budget is spent, and the ask moves out toward the collar.

@@ -6,16 +6,12 @@ stop_file = "/home/fbxmaker/.local/state/fbx-maker/STOP"
 dead_man = "exchange"
 dead_man_exception = ""
 
-levels = 3
-offsets_bp = [12, 25, 50]
-sizes_lots = [20, 50, 100]
-near_bp = [3, 6, 12]
-far_bp = [36, 75, 150]
-refill_pct = 50
-skew_bp = 30
-max_open_orders = 8
-max_notional_usdt = 3000
-inventory_limit_lots = 400
+inventory_quotes = true
+risk_gamma = 20
+risk_kappa = 1000
+spread_floor_bp = 12
+hourly_balance_bp = 200
+fill_step_bp = 5
 loss_limit_usdt = 300
 
 outside_url = "https://api.exchange.coinbase.com/products/BTC-USDT/book?level=1"
@@ -29,6 +25,7 @@ jump_window_ms = 60000
 jump_pause_ms = 120000
 
 place_budget_day = 1600
+reserve_places = 200
 place_budget_burst = 200
 loop_ms = 500
 min_requote_ms = 500

@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from ..client import Refusal, TransportError
-from .quotes import (SATS_PER_LOT, apart, buy_room_lots, crosses, decimal_text, decimal_ticks, equity_micro, quotes_for,
+from .inventory import InventoryQuotes
+from .quotes import (FEE_MICROS, SATS_PER_LOT, apart, buy_room_lots, crosses, decimal_text, decimal_ticks, equity_micro, quotes_for,
                      sell_room_lots, size_text, skew_bp, too_far, too_near)
 
 EXIT_STOPPED = 0
@@ -20,7 +21,13 @@ ORDER_LIMIT_HOLD_MS = 1_800_000
 DAY_MS = 86_400_000
 RETRY_MAX_S = 30
 FAUCET_ASKED, FAUCET_DONE = 2, 1
+FAUCET_RETRY_LOW_MS = 60_000
+FAUCET_RETRY_MS = 300_000
+FAUCET_SETTLE_MS = 2_000
 DAY_FIELDS = ("equity_micro", "btc_sats", "usdt_micros", "places", "fills", "fill_lots", "faucet", "claim_usdt", "claim_btc")
+
+
+DAY_OPTIONAL = ("faucet_retry_ms", "claim_net_usdt", "claim_net_btc", "reserve_used")
 
 
 class Stop(Exception):
@@ -69,6 +76,9 @@ class Maker:
         self.generation = None
         self.seal_ms = 500
         self.table = cfg.table()
+        self.inventory = InventoryQuotes(cfg) if cfg.operator_profile() else None
+        self.funding_mid = None
+        self.last_status = None
         self.last_mid = None
         self.holds = {}
         self.last_change_ms = None
@@ -242,20 +252,39 @@ class Maker:
         if reason is not None:
             self.pull(reason)
             self.reconcile(self.client.open_orders())
+            if self.cfg.faucet and self.cfg.dead_man != "paper":
+                if mid is None:
+                    reference = m.get("reference") or {}
+                    mid = self.funding_mid
+                    if mid is None and isinstance(reference, dict) and reference.get("price"):
+                        mid = decimal_ticks(reference["price"])
+                if mid is not None:
+                    balance = self.client.balance()
+                    self.open_day(balance, mid)
+                    if self.day["faucet"] == FAUCET_ASKED:
+                        balance = self.read_pending_faucet()
+                    balance = self.claim_faucet(balance, mid)
+                    self.report(balance, mid)
             return
+        self.funding_mid = mid
         self.resolve_unknown_place()
         orders = self.client.open_orders()
         self.reconcile(orders)
+        self.off_market(mid)
         balance = self.client.balance()
+        self.open_day(balance, mid)
+        if self.day["faucet"] == FAUCET_ASKED:
+            balance = self.read_pending_faucet()
         self.check_loss(balance, mid)
+        balance = self.claim_faucet(balance, mid)
         self.report(balance, mid)
-        if self.claim_faucet(balance, mid):
-            return
         if self.paused_for is not None:
             self.log("resumed", after=self.paused_for)
             self.paused_for = None
-        self.off_market(mid)
-        self.quote(mid, band, balance)
+        if self.inventory is None:
+            self.quote(mid, band, balance)
+        else:
+            self.quote_inventory(outside.at_ms, mid, band, balance)
 
     def judge(self, m, outside, why):
         if outside is None:
@@ -336,15 +365,18 @@ class Maker:
         for oid, o in list(self.live.items()):
             if oid not in seen:
                 del self.live[oid]
-                self.note_fill(o.lots)
+                self.note_fill(o, o.lots)
                 self.log("fill_seen", order=oid, side=o.side, price=o.price, lots=o.lots, whole=True)
             elif seen[oid].lots < o.lots:
                 self.live[oid] = dataclasses.replace(o, lots=seen[oid].lots)
-                self.note_fill(o.lots - seen[oid].lots)
+                self.note_fill(o, o.lots - seen[oid].lots)
                 self.log("fill_seen", order=oid, side=o.side, price=o.price, lots=o.lots - seen[oid].lots, whole=False)
-        for oid in list(self.cancelling):
+        for oid, o in list(self.cancelling.items()):
             if oid not in seen:
                 del self.cancelling[oid]
+            elif seen[oid].lots < o.lots:
+                self.cancelling[oid] = dataclasses.replace(o, lots=seen[oid].lots)
+                self.note_fill(o, o.lots - seen[oid].lots)
         for oid, o in seen.items():
             if oid not in self.live and oid not in self.cancelling:
                 stray = Live(oid, o.side, o.price, o.lots)
@@ -355,10 +387,17 @@ class Maker:
                     self.live[oid] = stray
                     self.cancel_one(stray, "stray")
 
-    def note_fill(self, lots):
+    def note_fill(self, order, lots):
         if self.day is not None:
             self.day["fills"] += 1
             self.day["fill_lots"] += lots
+            if self.day["faucet"] == FAUCET_ASKED:
+                direction = 1 if order.side == "buy" else -1
+                self.day["claim_net_btc"] += direction * lots * SATS_PER_LOT
+                self.day["claim_net_usdt"] -= direction * lots * order.price + FEE_MICROS
+        if self.inventory is not None and order.level is not None:
+            self.inventory.fill(order.side, order.price, lots)
+            self.next_state_ms = 0
 
     def cancel_one(self, o, why):
         try:
@@ -367,7 +406,7 @@ class Maker:
             if r.status == 409 and r.code in GONE:
                 self.live.pop(o.id, None)
                 if r.code == "already_filled":
-                    self.note_fill(o.lots)
+                    self.note_fill(o, o.lots)
                     self.log("fill_seen", order=o.id, side=o.side, price=o.price, lots=o.lots, whole=True)
                 return
             raise
@@ -387,17 +426,23 @@ class Maker:
                 self.log("off_market", order=o.id, side=o.side, price=o.price, mid=mid)
                 self.cancel_one(o, "off_market")
 
-    def check_loss(self, balance, mid):
+    def open_day(self, balance, mid):
         btc = balance.btc_available + balance.btc_reserved
         usdt = balance.usdt_available + balance.usdt_reserved
         day = datetime.fromtimestamp(self.clock.now_ms() / 1000, tz=timezone.utc).date().isoformat()
         if self.day is None or self.day["day"] != day:
             if self.day is not None:
                 self.state_line("day_end", balance, mid)
-            self.day = self.load_day(day) or {"day": day, "equity_micro": equity_micro(usdt, btc, mid), "btc_sats": btc, "usdt_micros": usdt,
-                                              "places": 0, "fills": 0, "fill_lots": 0, "faucet": 0, "claim_usdt": 0, "claim_btc": 0}
+            self.day = self.load_day(day) or {
+                "day": day, "equity_micro": equity_micro(usdt, btc, mid), "btc_sats": btc, "usdt_micros": usdt,
+                "places": 0, "fills": 0, "fill_lots": 0, "faucet": 0, "claim_usdt": 0, "claim_btc": 0,
+                **dict.fromkeys(DAY_OPTIONAL, 0),
+            }
+            self.next_state_ms = 0
             self.save_day()
             self.log("day", **self.day)
+
+    def check_loss(self, balance, mid):
         loss = self.loss_micro(balance, mid)
         if loss > self.cfg.loss_limit_usdt * MICRO:
             raise Stop(EXIT_LIMIT, "the day's loss passed its limit", loss_micro=loss, limit_usdt=self.cfg.loss_limit_usdt)
@@ -406,46 +451,101 @@ class Maker:
         held = equity_micro(balance.usdt_available + balance.usdt_reserved, balance.btc_available + balance.btc_reserved, mid)
         return equity_micro(self.day["usdt_micros"], self.day["btc_sats"], mid) - held
 
+    def budget_status(self):
+        if self.clock.now_ms() < self.no_orders_until_ms:
+            return "exchange_hold"
+        if self.inventory is not None:
+            if self.day["places"] >= self.cfg.place_budget_day + self.cfg.reserve_places:
+                return "exhausted"
+            normal = self.day["places"] - self.day["reserve_used"]
+            if normal >= self.cfg.place_budget_day or self.tokens_milli < 1000:
+                return "minimum_quotes" if self.day["reserve_used"] < self.cfg.reserve_places else "paced"
+        return "normal"
+
     def state_line(self, event, balance, mid):
         btc = balance.btc_available + balance.btc_reserved
         self.log(event, day=self.day["day"], mid=decimal_text(mid), places=self.day["places"], place_tokens=self.tokens_milli // 1000, fills=self.day["fills"],
                  fill_lots=self.day["fill_lots"], loss_micro=self.loss_micro(balance, mid), inventory_lots=(btc - self.day["btc_sats"]) // SATS_PER_LOT,
-                 open_orders=len(self.live), usdt_micros=balance.usdt_available + balance.usdt_reserved, btc_sats=btc)
+                 open_orders=len(self.live), usdt_micros=balance.usdt_available + balance.usdt_reserved, btc_sats=btc,
+                 faucet_next_ms=self.faucet_next(), place_budget_status=self.budget_status(), reserve_used=self.day["reserve_used"],
+                 hourly_budget=self.inventory.hour if self.inventory is not None else None)
 
     def report(self, balance, mid):
+        self.refill_tokens()
         now = self.clock.now_ms()
-        if now >= self.next_state_ms:
+        status = self.budget_status()
+        if now >= self.next_state_ms or status != self.last_status:
             self.next_state_ms = now + self.cfg.state_every_ms
+            self.last_status = status
             self.state_line("state", balance, mid)
             self.save_day()
 
+    def faucet_next(self):
+        if not self.cfg.faucet or self.cfg.dead_man == "paper":
+            return None
+        if self.day["faucet"] == FAUCET_DONE:
+            start = datetime.fromisoformat(self.day["day"]).replace(tzinfo=timezone.utc)
+            return int(start.timestamp()) * 1000 + DAY_MS
+        return self.day["faucet_retry_ms"] or self.clock.now_ms()
+
+    def open_snapshot(self):
+        return tuple(sorted((o.id, o.lots) for o in (*self.live.values(), *self.cancelling.values())))
+
+    def read_pending_faucet(self):
+        before = self.open_snapshot()
+        balance = self.client.balance()
+        self.reconcile(self.client.open_orders())
+        if before == self.open_snapshot():
+            self.settle_faucet(balance)
+        return balance
+
+    def settle_faucet(self, balance):
+        usdt = balance.usdt_available + balance.usdt_reserved - self.day["claim_usdt"] - self.day["claim_net_usdt"]
+        btc = balance.btc_available + balance.btc_reserved - self.day["claim_btc"] - self.day["claim_net_btc"]
+        if usdt > 0 and btc > 0:
+            self.day["usdt_micros"] += usdt
+            self.day["btc_sats"] += btc
+            self.day["faucet"] = FAUCET_DONE
+            self.log("faucet_settled", usdt_micros=usdt, btc_sats=btc)
+        elif self.clock.now_ms() >= self.day["faucet_retry_ms"]:
+            self.day["faucet"] = 0
+        else:
+            return
+        self.next_state_ms = 0
+        self.save_day()
+
     def claim_faucet(self, balance, mid):
-        side_lots = sum(level.lots for level in self.table)
+        if not self.cfg.faucet or self.cfg.dead_man == "paper":
+            return balance
+        now = self.clock.now_ms()
+        if self.day["faucet"] or now < self.day["faucet_retry_ms"]:
+            return balance
         usdt = balance.usdt_available + balance.usdt_reserved
         btc = balance.btc_available + balance.btc_reserved
-        if self.day["faucet"] == FAUCET_ASKED:
-            self.day["usdt_micros"] += usdt - self.day["claim_usdt"]
-            self.day["btc_sats"] += btc - self.day["claim_btc"]
-            self.day["faucet"] = FAUCET_DONE
-            self.save_day()
-            self.log("faucet_settled", usdt_micros=usdt - self.day["claim_usdt"], btc_sats=btc - self.day["claim_btc"])
-            return True
-        if not self.cfg.faucet or self.day["faucet"] or (usdt >= 2 * side_lots * mid and btc >= 2 * side_lots * SATS_PER_LOT):
-            return False
-        if self.live or self.cancelling:
-            self.pull("faucet")
-            return True
-        self.day.update(faucet=FAUCET_ASKED, claim_usdt=usdt, claim_btc=btc)
+        low = usdt < 12 * (mid + FEE_MICROS) or btc < 12 * SATS_PER_LOT
+        delay = FAUCET_RETRY_LOW_MS if low else FAUCET_RETRY_MS
+        self.day.update(faucet=FAUCET_ASKED, claim_usdt=usdt, claim_btc=btc,
+                        claim_net_usdt=0, claim_net_btc=0, faucet_retry_ms=now + delay)
         self.save_day()
         try:
             self.client.faucet()
             self.log("faucet_claimed")
         except Refusal as r:
             self.log("faucet_refused", status=r.status, code=r.code)
+            if r.code == "faucet_used":
+                self.day["faucet"] = FAUCET_DONE
+            elif r.status < 500 or r.outcome == "not_applied":
+                self.day["faucet"] = 0
+            if r.retry_after is not None:
+                self.day["faucet_retry_ms"] = now + max(FAUCET_SETTLE_MS, r.retry_after * 1000)
         except TransportError as e:
             self.log("faucet_unanswered", why=str(e))
-        self.clock.sleep(2)
-        return True
+        self.next_state_ms = 0
+        self.save_day()
+        if self.day["faucet"] == FAUCET_ASKED:
+            self.reconcile(self.client.open_orders())
+            balance = self.read_pending_faucet()
+        return balance
 
     def read_state(self):
         try:
@@ -463,7 +563,7 @@ class Maker:
         state = self.read_state()
         if state is None or state.get("day") != day:
             return None
-        return {"day": day, **{k: state[k] for k in DAY_FIELDS}}
+        return {"day": day, **{k: state[k] for k in DAY_FIELDS}, **{k: state.get(k, 0) for k in DAY_OPTIONAL}}
 
     def load_budget(self):
         state = self.read_state()
@@ -471,6 +571,8 @@ class Maker:
             self.tokens_milli = state["tokens_milli"]
             self.tokens_at_ms = state["tokens_at_ms"]
             self.no_orders_until_ms = state["no_orders_until_ms"]
+            if self.inventory is not None:
+                self.inventory.restore(state.get("hourly_budget"), state.get("pending_inventory_fills", []))
         self.refill_tokens()
 
     def refill_tokens(self):
@@ -481,18 +583,29 @@ class Maker:
             self.tokens_at_ms = now
 
     def spend_token(self):
-        self.tokens_milli -= 1000
+        reserve = self.inventory is not None and self.budget_status() == "minimum_quotes"
+        if reserve:
+            self.day["reserve_used"] += 1
+        else:
+            self.tokens_milli -= 1000
         self.day["places"] += 1
         self.save_day()
+        return reserve
 
-    def refund_token(self):
-        self.tokens_milli += 1000
+    def refund_token(self, reserve):
+        if reserve:
+            self.day["reserve_used"] -= 1
+        else:
+            self.tokens_milli += 1000
         self.day["places"] -= 1
 
-    def may_place(self, level):
+    def may_place(self, level, minimum=False):
         self.refill_tokens()
         if self.clock.now_ms() < self.no_orders_until_ms:
             return False
+        if self.inventory is not None:
+            status = self.budget_status()
+            return status == "normal" or (minimum and status == "minimum_quotes")
         reserve = (len(self.table) - 1 - level) * (self.cfg.place_budget_burst // 10)
         return self.tokens_milli >= (reserve + 1) * 1000
 
@@ -501,7 +614,9 @@ class Maker:
         fd = os.open(f"{path}.next", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump({**self.day, "tokens_milli": self.tokens_milli, "tokens_at_ms": self.tokens_at_ms,
-                       "no_orders_until_ms": self.no_orders_until_ms}, f)
+                       "no_orders_until_ms": self.no_orders_until_ms,
+                       "hourly_budget": self.inventory.hour if self.inventory is not None else None,
+                       "pending_inventory_fills": self.inventory.fills if self.inventory is not None else []}, f)
         os.replace(f"{path}.next", path)
 
     def why_cancel(self, o, mid, wanted, extra):
@@ -561,6 +676,60 @@ class Maker:
                 self.last_change_ms = self.clock.now_ms()
                 self.log("quotes", mid=decimal_text(mid), buy=self.book("buy"), sell=self.book("sell"), skew_bp=buy_extra - sell_extra)
 
+    def quote_inventory(self, at_ms, mid, band, balance):
+        now = self.clock.now_ms()
+        btc = balance.btc_available + balance.btc_reserved
+        usdt = balance.usdt_available + balance.usdt_reserved
+        variance = self.inventory.variance(at_ms, mid)
+        if self.inventory.update_hour(now, btc, usdt, mid):
+            self.save_day()
+        if self.last_change_ms is not None and now - self.last_change_ms < self.cfg.min_requote_ms:
+            return
+        status = self.budget_status()
+        if status in ("exhausted", "exchange_hold", "paced"):
+            return
+        reservation, wanted = self.inventory.targets(variance, mid, band, btc, usdt, status == "minimum_quotes")
+        bid = wanted.get("buy")
+        self.room = {"buy": usdt // (bid.price + FEE_MICROS) if bid else 0, "sell": btc // SATS_PER_LOT}
+        live = {o.side: o for o in self.live.values() if o.level == 0}
+        self.wrote = False
+        try:
+            for side, q in wanted.items():
+                if side not in live and not self.blocked(side, 0) and not self.held(side, 0):
+                    self.place_quote(q)
+            for side, o in live.items():
+                q = wanted.get(side)
+                if q is None or self.held(side, 0) or not self.may_place(0):
+                    continue
+                if self.tokens_milli <= max(2, self.cfg.place_budget_burst // 10) * 1000:
+                    continue
+                distance = abs(q.price - mid)
+                reason = None
+                if too_near(side, o.price, mid, 3) and too_near(side, o.price, q.price, 0):
+                    reason = "near"
+                elif abs(o.price - mid) > max(3 * distance, mid * 36 // 10_000):
+                    reason = "far"
+                elif o.lots > q.lots or (o.lots < q.lots and o.lots * 2 < q.lots):
+                    reason = "size"
+                elif self.inventory.hour[side]["spent"] >= self.inventory.hour[side]["limit"] and (
+                    (side == "buy" and o.price > q.price) or (side == "sell" and o.price < q.price)
+                ):
+                    reason = "hourly_budget"
+                if reason is None:
+                    continue
+                self.write_gate()
+                self.wrote = True
+                self.cancel_one(o, reason)
+                if not self.inventory.fills and not self.blocked(side, 0):
+                    self.place_quote(q)
+        finally:
+            if self.wrote:
+                self.last_change_ms = self.clock.now_ms()
+                self.log("quotes", mid=decimal_text(mid), buy=self.book("buy"), sell=self.book("sell"),
+                         reservation_price=decimal_text(round(reservation)))
+                if self.budget_status() != status:
+                    self.next_state_ms = 0
+
     def change_side(self, side, leaving, missing):
         for o in [o for o in self.live.values() if o.side == side and o.id in leaving]:
             self.write_gate()
@@ -581,10 +750,11 @@ class Maker:
             self.clock.sleep((self.cfg.phase_ms - into) / 1000)
 
     def afford(self, q):
-        if self.may_place(q.level):
+        if self.may_place(q.level, minimum=q.lots == 1):
             return True
         self.log("budget_wait", side=q.side, level=q.level, place_tokens=self.tokens_milli // 1000)
-        self.hold(q.side, q.level, self.cfg.place_hold_ms)
+        if self.inventory is None:
+            self.hold(q.side, q.level, self.cfg.place_hold_ms)
         return False
 
     def place_quote(self, q):
@@ -610,7 +780,7 @@ class Maker:
         self.wrote = True
         self.last_client_id = max(self.last_client_id + 1, self.clock.now_ms() * 1000)
         client_id = self.last_client_id
-        self.spend_token()
+        reserve = self.spend_token()
         try:
             answer = self.client.place(client_id, q.side, q.price, q.lots)
         except TransportError:
@@ -618,7 +788,7 @@ class Maker:
             raise
         except Refusal as r:
             if r.status < 500 or r.outcome == "not_applied":
-                self.refund_token()
+                self.refund_token(reserve)
             if r.status == 409 and self.skipped(r.code, q):
                 return
             if r.status == 409:

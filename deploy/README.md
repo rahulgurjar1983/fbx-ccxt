@@ -18,7 +18,7 @@ when; the bot logs it at each start. systemd then does the timer's work: if the 
 or hangs for 120 s, the unit's `ExecStopPost` cancels every order and confirms none is left. It
 uses the settings the bot started with, so a bad edit does not disable it. **It
 does not cover a home server that loses power or its line**: the orders stay in the book until the
-server is back, or until someone presses cancel all on the page. At most 0.017 BTC a side rests.
+server is back, or until someone presses cancel all on the page. At most six lots (0.0006 BTC) a side rest.
 
 ## The key
 
@@ -33,44 +33,62 @@ server is back, or until someone presses cancel all on the page. At most 0.017 B
 
 ## Install (as the user that will run it)
 
+Set up a read-only remote usable by the maker user without a prompt. Replace
+`<repository-url>` with the repository URL. Point the remote at the repository whose
+`main` branch will deploy to this machine.
+
 ```sh
 mkdir -p -m 700 ~/fbx-ccxt ~/.config/fbx-maker ~/.local/state/fbx-maker ~/.config/systemd/user
-git -C <your fbx-ccxt checkout> archive <reviewed commit> | tar -x -C ~/fbx-ccxt
-cd ~/fbx-ccxt && python3 -m fbx_ccxt.keyfile ~/.config/fbx-maker/key.json
+git clone --branch main --single-branch <repository-url> ~/fbx-ccxt-source
+python3 -I ~/fbx-ccxt-source/deploy/maker-update.py ~/fbx-ccxt-source ~/fbx-ccxt
+cd ~/fbx-ccxt/current
+python3 -m fbx_ccxt.keyfile ~/.config/fbx-maker/key.json
 sed "s#/home/fbxmaker#$HOME#" deploy/maker.example.toml > ~/.config/fbx-maker/maker.toml
-cp deploy/fbx-maker.service ~/.config/systemd/user/
+cp deploy/fbx-maker.service deploy/fbx-maker-update.service deploy/fbx-maker-update.timer ~/.config/systemd/user/
 python3 -m fbx_ccxt.maker --config ~/.config/fbx-maker/maker.toml --dry-run --seconds 300
 loginctl enable-linger "$USER"
 ```
 
-It needs Python 3.11 or later and nothing else. The dry run reads public prices only, no key.
+For an existing archive install, stop the old maker once before switching to the release
+layout. Keep the existing key and `maker.toml`. Bootstrap the release and copy the three
+units, then enable the maker and timer below. A file with the previous `offsets_bp` setting
+uses the new inventory strategy automatically. Other unit-level changes still need a
+one-time unit install and daemon reload.
+
+The dry run reads public prices only and needs no key. The updater fetches `main` every
+five minutes. It tests the exact commit in a clean release, switches `current` atomically
+on success and restarts the maker if it was running. An unchanged commit or a failed test
+leaves the active release alone. The stop sweep uses the checkout that started the bot.
+Setup requires Git, tar and Python 3.11 or later. The bot and updater tests use the
+standard library.
 
 ## Settings (`maker.example.toml`)
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| `offsets_bp`, `sizes_lots` | 12, 25, 50; 20, 50, 100 | 0.002, 0.005 and 0.01 BTC a side at 0.12%, 0.25% and 0.5% from the outside mid |
-| `near_bp`, `far_bp` | 3, 6, 12; 36, 75, 150 | an order is replaced alone, when the mid comes this near or goes this far |
-| `refill_pct` | 50 | an order is renewed once half of it is filled |
-| `place_budget_day`, `_burst` | 1,600, 200 | the exchange takes 2,000 new orders a day from one account; the inner orders wait first |
-| `skew_bp`, `inventory_limit_lots` | 30, 400 | a side that adds inventory moves away, and stops at 0.04 BTC from the day's start |
+| `inventory_quotes` | true | one inventory-aware order per side |
+| `risk_gamma`, `risk_kappa` | 20, 1,000 | inventory risk aversion and fixed arrival sensitivity |
+| `spread_floor_bp`, `fill_step_bp` | 12, 5 | minimum half-spread and widening step once an hourly budget is spent |
+| `hourly_balance_bp` | 200 | normal trades can use 2% of each asset held at the start of the hour, then minimum lots quote farther out |
+| `place_budget_day`, `place_budget_burst`, `reserve_places` | 1,600, 200, 200 | speed limit for normal orders and a reserve for missing minimum quotes. At 1,800 places, safe orders stay in place until the next UTC day |
 | `loss_limit_usdt` | 300 | the day's trading loss, with held BTC marked at one price; over it, exit 4 |
 | `jump_bp`, `_window_ms`, `_pause_ms` | 100, 60,000, 120,000 | a 1% move inside a minute pulls all for two minutes |
 | `cross_url`, `cross_apart_bp` | Kraken, 50 | pull when Coinbase and Kraken are 0.5% apart, or Kraken is silent for 15 s |
 | `divergence_stop_bp`, `_resume_bp` | 100, 50 | pull when our reference is 1% from the outside mid; back within 0.5% |
 | `outside_max_age_ms` | 5,000 | pull on an outside price older than 5 s |
 | `host_max_unavailable_ms` | 300,000 | wait out a deploy for five minutes, then exit 3 |
-| `faucet` | true | claim once a UTC day when a balance is under twice one side's quotes |
+| `faucet` | true | claim at the start of each UTC day and retry sooner when a balance is low |
 
 The bot refuses to start on a setting outside its checks (exit 2).
 
 ## Start, stop, restart
 
 ```sh
-systemctl --user daemon-reload && systemctl --user enable --now fbx-maker
+systemctl --user daemon-reload
+systemctl --user enable --now fbx-maker.service fbx-maker-update.timer
 systemctl --user stop fbx-maker
 touch ~/.local/state/fbx-maker/STOP
-cd ~/fbx-ccxt && python3 -m fbx_ccxt.maker --config ~/.config/fbx-maker/maker.toml --sweep
+cd ~/fbx-ccxt/current && python3 -m fbx_ccxt.maker --config ~/.config/fbx-maker/maker.toml --sweep
 ```
 
 - A changed `maker.toml` takes effect at the next start.
@@ -85,6 +103,8 @@ cd ~/fbx-ccxt && python3 -m fbx_ccxt.maker --config ~/.config/fbx-maker/maker.to
 
 ```sh
 systemctl --user status fbx-maker
+systemctl --user list-timers fbx-maker-update.timer
+journalctl --user -u fbx-maker-update.service --since today
 journalctl --user -u fbx-maker --since today -o cat | grep -E '"event": "(stopping|stopped|not_swept|paused|resumed|place_hold|budget_wait|place_refused|state|day_end)"'
 journalctl --user -u fbx-maker --since today -o cat | grep -c '"event": "fill_seen"'
 chronyc tracking
@@ -96,4 +116,4 @@ cat ~/.local/state/fbx-maker/day.json
   reason (`outside_stale`, `divergence`, `no_reference`).
 - The clock is synchronised (signing allows 5 s).
 - `day.json` has today's starting equity and BTC; the page shows the account's balance.
-- The hourly `state` line and the `day_end` line give the day's orders, fills, inventory and loss.
+- The hourly `state` line and the `day_end` line give orders, fills, balances, loss, the order allowance and the next faucet claim time in UTC milliseconds.

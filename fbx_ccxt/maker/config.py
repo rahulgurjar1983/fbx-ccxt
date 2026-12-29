@@ -69,11 +69,21 @@ class Config:
     cross_apart_bp: int = 50
     cross_every_ms: int = 5_000
     cross_max_age_ms: int = 15_000
+    inventory_quotes: bool = False
+    risk_gamma: int = 20
+    risk_kappa: int = 1_000
+    spread_floor_bp: int = 12
+    hourly_balance_bp: int = 200
+    fill_step_bp: int = 5
+    reserve_places: int = 200
     faucet: bool = False
     state_every_ms: int = 3_600_000
     dead_man: str = "exchange"
     dead_man_exception: str = ""
     host_max_unavailable_ms: int = 300_000
+
+    def operator_profile(self):
+        return self.inventory_quotes or bool(self.offsets_bp)
 
     def table(self):
         if self.offsets_bp:
@@ -134,6 +144,13 @@ def validate(c):
         (c.dead_man in DEAD_MEN, f"dead_man must be one of {DEAD_MEN}"),
         (c.dead_man != "host" or bool(c.dead_man_exception.strip()), "dead_man = host needs dead_man_exception: who accepted running without the exchange's timer, and when"),
         (c.host_max_unavailable_ms <= 600_000, "host_max_unavailable_ms must be at most 600000"),
+        (not c.operator_profile() or (1 <= c.jump_bp <= 5_000 and c.jump_window_ms >= 1_000 and c.cross_url.startswith("https://")),
+         "inventory quoting needs jump protection and an HTTPS cross-check"),
+        (1 <= c.risk_gamma <= 1_000 and 1 <= c.risk_kappa <= 100_000, "risk_gamma and risk_kappa must be positive and bounded"),
+        (4 <= c.spread_floor_bp <= 1_000 and 1 <= c.fill_step_bp <= 1_000, "spread_floor_bp must exceed 3 and fill_step_bp must be positive, both at most 1000"),
+        (1 <= c.hourly_balance_bp <= 200, "hourly_balance_bp must be between 1 and 200"),
+        (not c.operator_profile() or (1 <= c.reserve_places and c.place_budget_day + c.reserve_places <= MAX_PLACES_A_DAY),
+         f"reserve_places must be positive, and with place_budget_day be at most {MAX_PLACES_A_DAY}"),
         *ladder_rules(c),
     ]
     problems = [message for good, message in rules if not good]
