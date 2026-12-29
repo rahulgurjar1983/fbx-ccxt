@@ -18,22 +18,22 @@ workspace "fbx-ccxt" "The ccxt package for the FBX exchange, and a sample market
         github = softwareSystem "GitHub" "Hosts the repo, its pull requests and CI" "External"
 
         fbxccxt = softwareSystem "fbx-ccxt" "The ccxt package for the FBX exchange (milestone 3, 2026-12-05)" {
-            package = container "fbx-ccxt package" "A ccxt exchange class: signs requests, maps orders, fills and history to ccxt's types" "Python" {
+            package = container "fbx-ccxt package" "A typed client today (signs, spaces requests, surfaces every refusal); the ccxt exchange class wraps it later" "Python" {
                 properties {
                     "patterns" "Adapter: the exchange's API behind ccxt's common interface, so existing ccxt bots work unchanged"
                 }
             }
-            bot = container "Sample maker bot" "Under 50 lines: quotes both sides and pulls its quotes on a clock fault" "Python"
-            ci = container "CI" "Checks this README on every pull request; ccxt's own test suite joins in milestone 3" "GitHub Actions" {
+            bot = container "Operator maker bot" "Quotes one level a side around the outside price, arms the cancel-after timer, pulls on any doubt (plan 2)" "Python"
+            ci = container "CI" "Checks this README and runs the client and maker tests on every pull request" "GitHub Actions" {
                 properties {
-                    "ci" "docs"
+                    "ci" "docs, tests"
                 }
             }
         }
 
         maker -> bot "Runs, or writes its own on the package" "Python"
         maker -> pypi "Installs the package from" "pip"
-        bot -> package "Places, modifies and cancels through" "Python"
+        bot -> package "Arms its timer, places and cancels through" "Python"
         package -> ccxtlib "Extends" "Python class"
         package -> exchange "Sends signed requests" "HTTPS"
         builder -> github "Pushes branches and opens draft pull requests" "git, gh"
@@ -54,7 +54,7 @@ workspace "fbx-ccxt" "The ccxt package for the FBX exchange, and a sample market
         }
         dynamic fbxccxt "quote" "A maker's quote, step by step" {
             maker -> bot "Starts the bot"
-            bot -> package "Places a quote on each side"
+            bot -> package "Arms the timer, then places a quote on each side"
             package -> exchange "Signs and sends each order"
             autolayout lr
         }
