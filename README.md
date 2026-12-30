@@ -13,9 +13,30 @@ deployed.
 
 ## Use it
 
+Two small bots in `examples/` run against the pilot at https://pilot.fbatchex.com with a guest key
+and nothing to install: Python 3.11 or newer and this checkout. The pilot uses test money only, no
+real funds, and may be reset. Each bot asks for a funded guest key itself (`POST /v1/guest`), so no
+sign-up is needed.
+
+```bash
+git clone https://github.com/rahulgurjar1983/fbx-ccxt && cd fbx-ccxt
+python3 -m examples.hello_fill
+python3 -m examples.beat_the_bot
+```
+
+- `examples/hello_fill.py` is about 40 lines: it reads the book, buys 10 lots (0.001 BTC) with a
+  limit just above the best ask, and prints the fill from your history.
+- `examples/beat_the_bot.py` is a toy for the weekly [Beat the bot](https://pilot.fbatchex.com/challenge/?ref=fbx-ccxt)
+  challenge. It quotes a bid and an ask 0.15 percent either side of the reference price and
+  requotes when the price moves 0.1 percent. It has no edge and will likely lose the fees. Start
+  from it, not from its numbers. A guest cannot rank on the leaderboard. To rank, sign up with an
+  email, make a trade key in Account, and set `FBX_KEY` and `FBX_SECRET`; the bot then uses that key.
+
+Their tests run against an in-process stub of the exchange, never the pilot:
+`python3 -m unittest discover -s tests -v`.
+
 The operator market maker runs on a home server under systemd: `deploy/README.md` says how,
-where its test-money key lives, how to stop it and what to check each day. It does not run on the
-pilot until the cancel-after timer and the page's disclosure are deployed. The ccxt package is
+where its test-money key lives, how to stop it and what to check each day. The ccxt package is
 not installable yet.
 
 ## How it works
