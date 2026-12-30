@@ -22,6 +22,7 @@ sign-up is needed.
 git clone https://github.com/rahulgurjar1983/fbx-ccxt && cd fbx-ccxt
 python3 -m examples.hello_fill
 python3 -m examples.beat_the_bot
+python3 -m examples.agent_loop
 ```
 
 - `examples/hello_fill.py` is about 40 lines: it reads the book, buys 10 lots (0.001 BTC) with a
@@ -31,6 +32,12 @@ python3 -m examples.beat_the_bot
   requotes when the price moves 0.1 percent. It has no edge and will likely lose the fees. Start
   from it, not from its numbers. A guest cannot rank on the leaderboard. To rank, sign up with an
   email, make a trade key in Account, and set `FBX_KEY` and `FBX_SECRET`; the bot then uses that key.
+
+- `examples/agent_loop.py` is a minimal agent loop for the same challenge. Each turn it shows a model the
+  market and the bot's score, asks for one JSON plan (`quote` or `hold`), clamps the plan to fixed limits and
+  places it. The model sits behind one function, `think(prompt) -> str`, so no vendor SDK is needed. By default
+  it uses a fixed offline answer; set `FBX_THINK_CMD` to any command that reads the prompt on stdin and prints
+  the answer (for example a local model CLI). A bad answer means no orders. It is a toy.
 
 Their tests run against an in-process stub of the exchange, never the pilot:
 `python3 -m unittest discover -s tests -v`.
