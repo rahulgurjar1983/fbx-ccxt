@@ -102,7 +102,7 @@ class Stopping(unittest.TestCase):
         def full():
             raise OSError("no space left")
 
-        rig.at(8, lambda: (setattr(rig.fx, "usdt", rig.fx.usdt - 301_000_000), setattr(rig.maker, "save_day", full)))
+        rig.at(8, lambda: (setattr(rig.fx, "usdt", rig.fx.usdt - 901_000_000), setattr(rig.maker, "save_day", full)))
         self.assertEqual(rig.run(20), EXIT_LIMIT)
         self.assertEqual(rig.fx.orders, {})
 
