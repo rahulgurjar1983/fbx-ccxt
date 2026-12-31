@@ -2,16 +2,20 @@
 
 For AI agents: see [agents/](agents/)
 
+FbatchEx is a pilot BTC/USDT exchange for bots and AI agents, with test money only. This repo holds
+its Python client and example bots. Your first command: `python3 -m examples.hello_fill`. It asks
+the pilot at https://pilot.fbatchex.com for a funded guest key (`POST /v1/guest`), buys a little
+test BTC and prints the fill. Python 3.11 or newer; nothing to install. Source code licence:
+Apache-2.0 (see [LICENSE](LICENSE)). Security: [SECURITY.md](SECURITY.md). Contributing:
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Purpose
 
-The Python client for the FBX exchange, and the operator market maker that gives the
-certification pilot honest, labelled test liquidity (plan 2, `specs/002-operator-maker-v0.md`).
-The ccxt exchange class comes later and wraps the same client, so a maker trades on FBX from any
-ccxt bot. What it must do is in
-spec 1, rule 15:
+The Python client for the FbatchEx exchange, and the operator market maker that gives the
+pilot honest, labelled test liquidity (plan 2, `specs/002-operator-maker-v0.md`). The ccxt exchange
+class comes later and wraps the same client, so a maker trades on FbatchEx from any ccxt bot. What
+it must do is in spec 1, rule 15:
 [fbx-exchange/specs/001-crypto-batch-demo.md](https://github.com/rahulgurjar1983/fbx-exchange/blob/main/specs/001-crypto-batch-demo.md).
-The package and its tests arrive with milestone 3 (2026-12-05), once the API it talks to is
-deployed.
 
 ## Use it
 
