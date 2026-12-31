@@ -74,6 +74,35 @@ class InventoryQuotes:
         self.fills.clear()
         return changed
 
+    def defensive_targets(self, variance, mid, band, btc, usdt, held_sats):
+        cfg = self.cfg
+        risk = cfg.risk_gamma * variance
+        normal = max(cfg.spread_floor_bp / BP, risk / 2 + math.log1p(cfg.risk_gamma / cfg.risk_kappa) / cfg.risk_gamma)
+        half = mid * normal * cfg.defensive_spread_multiple
+        bound = cfg.inventory_limit_lots * SATS_PER_LOT
+        buy_max, sell_min = band
+        buy_edge = max(1, min(sell_min, buy_max, mid - 1))
+        sell_edge = max(buy_max, sell_min, mid + 1)
+        quotes = {}
+        for side in SIDES:
+            adding = held_sats if side == "buy" else -held_sats
+            if adding >= bound:
+                continue
+            extra = mid * cfg.spread_floor_bp * max(0, adding) // (bound * BP)
+            if side == "buy":
+                price = min(math.floor(mid - half - extra), bid_at(mid, NEAR_BP), mid - 1, buy_max)
+                price = min(usdt - FEE_MICROS, max(buy_edge, price))
+                if price < buy_edge:
+                    continue
+                held = usdt // (price + FEE_MICROS)
+            else:
+                price = max(math.ceil(mid + half + extra), ask_at(mid, NEAR_BP), mid + 1, sell_min)
+                price = min(sell_edge, price)
+                held = btc // SATS_PER_LOT
+            if held:
+                quotes[side] = Quote(side, price, min(cfg.defensive_lots, held))
+        return quotes
+
     def targets(self, variance, mid, band, btc, usdt, minimum):
         gamma = self.cfg.risk_gamma
         risk = gamma * variance

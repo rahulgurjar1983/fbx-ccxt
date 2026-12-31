@@ -13,6 +13,9 @@ spread_floor_bp = 12
 hourly_balance_bp = 200
 fill_step_bp = 5
 loss_limit_usdt = 300
+hard_loss_multiple = 3
+defensive_lots = 1
+defensive_spread_multiple = 2
 
 outside_url = "https://api.exchange.coinbase.com/products/BTC-USDT/book?level=1"
 outside_max_age_ms = 5000

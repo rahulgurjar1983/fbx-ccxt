@@ -71,7 +71,9 @@ standard library.
 | `spread_floor_bp`, `fill_step_bp` | 12, 5 | minimum half-spread and widening step once an hourly budget is spent |
 | `hourly_balance_bp` | 200 | normal trades can use 2% of each asset held at the start of the hour, then minimum lots quote farther out |
 | `place_budget_day`, `place_budget_burst`, `reserve_places` | 1,600, 200, 200 | speed limit for normal orders and a reserve for missing minimum quotes. At 1,800 places, safe orders stay in place until the next UTC day |
-| `loss_limit_usdt` | 300 | the day's trading loss, with held BTC marked at one price; over it, exit 4 |
+| `loss_limit_usdt` | 300 | the day's trading loss, with held BTC marked at one price; over it the bot stays up in defensive mode until the UTC day ends: one lot a side, twice the gap, the inventory-adding side cut at `inventory_limit_lots` |
+| `hard_loss_multiple` | 3 | over `loss_limit_usdt` times this (900): cancel all, exit 4, and no order until the next UTC day |
+| `defensive_lots`, `defensive_spread_multiple` | 1, 2 | size and gap multiple in defensive mode |
 | `jump_bp`, `_window_ms`, `_pause_ms` | 100, 60,000, 120,000 | a 1% move inside a minute pulls all for two minutes |
 | `cross_url`, `cross_apart_bp` | Kraken, 50 | pull when Coinbase and Kraken are 0.5% apart, or Kraken is silent for 15 s |
 | `divergence_stop_bp`, `_resume_bp` | 100, 50 | pull when our reference is 1% from the outside mid; back within 0.5% |
@@ -95,9 +97,14 @@ cd ~/fbx-ccxt/current && python3 -m fbx_ccxt.maker --config ~/.config/fbx-maker/
 - `stop` cancels all, waits until none is open and exits 0. The `STOP` file does the same within
   seconds and keeps the bot from quoting until you delete it.
 - `--sweep` cancels all by hand and confirms it. It works while the bot is down.
-- **Restarts**: exit 3 restarts after 60 s, rising to 15 minutes, at most 30 starts a day. Exits 0,
-  2 and 4 never restart. After that, read the log, `systemctl --user reset-failed fbx-maker`, and
-  start it by hand.
+- **Restarts**: exit 3 restarts after 60 s, rising to 15 minutes, at most 30 starts a day. Exit 4
+  (the hard loss limit) restarts once after 60 s; the new process places no order until the next UTC
+  day, then quotes again by itself. Exits 0 and 2 never restart. After that, read the log,
+  `systemctl --user reset-failed fbx-maker`, and start it by hand. A changed unit file needs the
+  one-time unit copy and `systemctl --user daemon-reload`.
+- **Status**: `python3 -m fbx_ccxt.maker --config ~/.config/fbx-maker/maker.toml --status` prints
+  `quoting normally`, `defensive since <UTC time>` or `stopped since <UTC time>`; exit 0, 10, 11, and 12
+  for no state today. The log line `mode` marks every change.
 
 ## Each day
 
@@ -105,7 +112,7 @@ cd ~/fbx-ccxt/current && python3 -m fbx_ccxt.maker --config ~/.config/fbx-maker/
 systemctl --user status fbx-maker
 systemctl --user list-timers fbx-maker-update.timer
 journalctl --user -u fbx-maker-update.service --since today
-journalctl --user -u fbx-maker --since today -o cat | grep -E '"event": "(stopping|stopped|not_swept|paused|resumed|place_hold|budget_wait|place_refused|state|day_end)"'
+journalctl --user -u fbx-maker --since today -o cat | grep -E '"event": "(stopping|stopped|mode|not_swept|paused|resumed|place_hold|budget_wait|place_refused|state|day_end)"'
 journalctl --user -u fbx-maker --since today -o cat | grep -c '"event": "fill_seen"'
 chronyc tracking
 cat ~/.local/state/fbx-maker/day.json
