@@ -176,14 +176,16 @@ class FakeExchange:
         self.note()
         return o.id
 
-    def fill(self, order_id, lots):
+    def fill(self, order_id, lots, price=None):
         o = self.orders[order_id]
         if o.side == "buy":
             self.btc += lots * SATS_PER_LOT
             if lots == o.lots:
                 self.usdt += FEE_MICROS
+            if price is not None:
+                self.usdt += (o.price - price) * lots
         else:
-            self.usdt += o.price * lots
+            self.usdt += (o.price if price is None else price) * lots
         o.lots -= lots
         if o.lots == 0:
             del self.orders[order_id]

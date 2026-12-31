@@ -40,21 +40,24 @@ them.
 | Re-quote | A fill, `m` moving more than 10 bp from the quoted mid, or a missing quote. Per side: cancel first; a queued cancel blocks the new quote until the old order is gone. |
 | Own orders | Never places an order that would cross one of its own open orders, a queued cancel included. |
 | Caps | Per side `levels × lots` ≤ 50 lots (0.005 BTC, plan 6.3); at most 4 open orders; open notional at most 1,000 USDT; inventory within ±400 lots (0.04 BTC) of the UTC day's start: the side that would breach is not quoted. |
-| Loss | Marked to `m`, more than 300 USDT below the UTC day's start: stop (exit 4, no restart). |
+| Loss | The day's trading loss (section 7, section 9) over `loss_limit_usdt`: the legacy ladder stops (exit 4); the operator profile goes defensive (section 9) and stops only at the hard limit. |
 | Rate | 4 signed requests a second, burst 4 (the account allows 20 a second). A 429 waits `Retry-After` (else 2^n s, at most 30 s); 5 in a row: stop. |
 | Timer | Armed (`timer_ms` 30,000) before the first order; re-armed every 10 s; a lost answer resends the same `op`; stop when the committed deadline is under 10 s away (the store may take `LOOKUP_BOUND` 2.5 s to answer). |
 | Start | Arm the timer, cancel leftovers, wait until none is open, then quote. |
 | Stop | Stop file or SIGTERM: cancel all, wait until none is open, exit 0. Any error it does not understand: the same, exit 3. The timer is never disarmed. |
 | Logs | JSON lines on standard output, no secret, no header. |
 
-**Minimum spread.** Rule 9 step 2 gives resting orders the aggressive side's price, so a hit on a
-resting quote trades at the aggressor's limit, which is the quote's price or better for the bot:
-a stale quote costs at most its distance past the new fair price, never more. Two things bound
-that distance. (1) `w` must exceed the re-quote threshold (checked at load: `half_spread_bp >
+**Minimum spread.** The exchange prices a fill on a resting quote by one of two rules, and this
+bot is built to be safe under both (section 10 derives the difference). Today (rule 9 step 2) the
+resting quote gets the taker's limit. At the planned switch it becomes second price: the taker pays
+the best competing bid it beat, never less than the quote (for a taker sell, the best competing ask,
+never more than the quote). Either way a fill on a quote at price `Q` trades at `Q` or better for
+the bot, so a stale quote costs at most its distance past the new fair price, never more. Two things
+bound that distance. (1) `w` must exceed the re-quote threshold (checked at load: `half_spread_bp >
 requote_bp`), so between re-quotes a quote stays on its side of `m`; a move past it is the
 off-market stop. (2) Rule 6 refuses an account's crossing buy and sell, and a sealed order's
-cancel is queued to the outcome; a re-centred bid `m'(1 − w)` crosses the old ask `m(1 + w)` only
-if `m'/m > (1 + w)/(1 − w)`, about `1 + 2w` (1% at `w` = 0.5%), and the bot checks every new order
+cancel is queued to the outcome; a re-centred bid `m'(1 - w)` crosses the old ask `m(1 + w)` only
+if `m'/m > (1 + w)/(1 - w)`, about `1 + 2w` (1% at `w` = 0.5%), and the bot checks every new order
 against its own open and cancelling orders first, so the exchange's `self_trade` refusal is never
 reached; if it is, the bot stops.
 
@@ -119,7 +122,7 @@ Coinbase's own BTC-USDT spread was about 7 bp, so its mid is not known more fine
 | Fast move | 1% inside a minute: pull, wait two minutes. |
 | Second source | Kraken's BTC-USDT mid within 0.5% and under 15 s old, or no quotes. |
 | Inventory | The side that adds inventory moves away by up to 30 bp, then stops at 0.04 BTC. |
-| Loss | Trading loss only: the day's starting coins are marked at today's price too. |
+| Loss | Trading loss only: the day's starting coins are marked at today's price too. Over the limit, section 9 applies. |
 | Outage | Any 5xx is waited out for five minutes with the pull retried, then exit 3. |
 | Faucet | One claim a UTC day when low, with no order open; the credit is neither profit nor inventory. |
 | Dead man | `exchange` (default): no timer, no quotes. `host`: only with a written exception, only under the systemd unit, whose watchdog and `ExecStopPost` sweep cancel all. It does not cover loss of power or line. |
@@ -173,3 +176,103 @@ This replaces section 7's ladder on the operator profile, including installed fi
 Verify with `python3 -m unittest discover -s tests -v`. The acceptance example is a stale
 buyer repeatedly filling the ask. The bid stays up, normal ask size falls to one lot as the
 hourly budget is spent, and the ask moves out toward the collar.
+
+## 9. The daily loss limit leaves the book two-sided (2027-01-01)
+
+Class A for the stop logic (a risk limit), B for the rest. Applies to the operator profile
+(`inventory_quotes` or `offsets_bp`). The legacy ladder keeps its single stop.
+
+**What happened.** On 2026-12-31 at 16:07 UTC the day's loss passed 300 USDT (305.293001). The bot
+cancelled everything and exited 4. The unit never restarted exit 4 (`RestartPreventExitStatus=2 4`),
+so the book had no two-sided quotes for six hours while visitors arrived. The owner's instruction
+is "always be putting bids and asks ... keep it risk averse", so a loss limit may shrink the
+risk; it may not remove the book.
+
+**How the loss is measured (unchanged).** `Maker.loss_micro`: the UTC day's starting USDT and BTC
+(`day.json`, written at the first step of the UTC day, raised by a confirmed faucet claim) valued at
+the current outside mid, minus the held USDT and BTC (available plus reserved) valued at the same
+mid. That is the cash paid out and fees, plus the BTC bought or sold today at today's mid. The
+starting coins' own price change cancels out. Faucet credits are not profit. It is a mark-to-market
+of today's trades, not realised-only.
+
+**The consequence, two limits.**
+
+| Limit | Value | Consequence |
+| --- | --- | --- |
+| Soft: `loss_limit_usdt` | 300 | Defensive mode until the UTC day ends. Latched: a recovery inside the day does not undo it. |
+| Hard: `loss_limit_usdt * hard_loss_multiple` | 300 * 3 = 900 | Cancel all, exit 4, stay stopped until the UTC day ends. |
+
+**Defensive mode (numbers).** One order a side, the same price checks, collar, caps, outside-price
+pulls, jump pause, order budget and dead-man gate as normal quoting.
+
+- Size: `defensive_lots` = 1 lot (0.0001 BTC, about US$5) a side. The hourly budget does not apply.
+- Gap: half-spread of `defensive_spread_multiple` = 2 times the normal half-spread (so at least
+  24 bp from the mid where normal is 12 bp), still clipped into the collar.
+- Inventory: measured as BTC held minus the day's starting BTC. Inside `inventory_limit_lots`
+  (400, 0.04 BTC) the side that adds inventory sits a further `spread_floor_bp` times
+  `|inventory| / limit` farther out (up to 12 bp); at or beyond the limit that side is not quoted and
+  a resting order on it is cancelled, so only the side that reduces inventory stays. With zero
+  inventory both sides quote at the plain defensive gap.
+- No new risk: one fill moves inventory by at most 1 lot, and the adding side stops at the bound.
+  From 300 to 900 USDT of further loss at that size and bound needs a 30% price move on 0.04 BTC.
+
+**Hard stop.** Over 900: the bot logs `stopping` (exit 4, with the hard limit), cancels all and
+exits. The day's `stopped_since_ms` is saved. The unit restarts exit 4 (only exit 2, a bad config,
+is never restarted). A start that finds today's hard stop makes no request that can open an order:
+it waits, beating the watchdog and honouring the stop file, and logs `mode` `stopped`; at the next
+UTC day it logs `mode` `normal` and starts quoting. One restart, not a loop: the 30-starts-a-day
+limit is not used up. Exit 3 restarts as before.
+
+**Visibility.** Each change is one JSON line, event `mode`, with `mode` (`defensive`, `stopped`,
+`normal`), the reason, since, the loss and both limits. A restart in defensive mode logs it again.
+The `state` and `day_end` lines carry `mode` and `mode_since_ms`. `python3 -m fbx_ccxt.maker --config
+FILE --status` reads `day.json` and prints one line, `quoting normally`, `defensive since <UTC
+time>` or `stopped since <UTC time>`, with exit code 0, 10 or 11; 12 means no state for today.
+
+**Rollover.** A new UTC day makes a new day record (loss baseline from the new day's balances), so
+normal quoting returns by itself in a running bot, with a `mode` `normal` line.
+
+**Stale cheap ask.** A resting ask of another account below the outside mid (3,566 lots at
+49,450.37 against a mid of about 49,612) is hit by the bot's bids as a taker. Buying below the mid
+is cheap inventory, and the loss measure books it as a gain at once. Decision: fine in normal mode
+(the hourly budget, 2% of the USDT held, and the reservation skew already bound it); but inventory
+it adds is real exposure, so in defensive mode the 400-lot bound caps it: the bot's bid is removed
+at the bound and the ask side remains. Under second price the bot pays at least that ask's price
+and at most its own bid, never more than today.
+
+**Real money.** The soft limit should be what the owner can lose in a day without a decision, the
+hard multiple 2, and the defensive size unchanged. The hard stop is never removed or set to a
+multiple under 1 (rejected at load); the exit code and the sweep stay as they are.
+
+**Checks.** `tests/test_defensive_mode.py`: loss over the limit leaves two-sided one-lot quotes at the
+stated gap; inventory at the bound quotes only the reducing side; the hard limit stops and a
+restart stays stopped, then recovers at the UTC rollover; defensive mode rolls back at the UTC day;
+the stale cheap ask is capped at the bound; `--status` output; the unit restarts exit 4.
+
+## 10. Second price: what it does to the bot (2027-01-01)
+
+Let `Q` be the resting quote's price, `L` the taker's limit, `F` the fair price (outside mid) at the
+fill, and for a taker buy `c` the best competing bid the taker beat (none: `c` = 0).
+
+- Today: bot's fill price `p = L`, where `Q <= L`.
+- Second price: `p = max(Q, c)`, and `c < L` because the taker beat it, so `Q <= p <= L`.
+
+**Maker income per fill (an ask).** `p - F`. Second price never pays the bot more than today, and
+never less than `Q - F`. They are equal when the taker bids exactly `Q`, which is what a taker that sees
+the ask does (section 7). The difference is only the surplus a generous taker left, up to the
+collar. The bot's income plan therefore counts `Q - F`, at least the half-spread (12 bp normal, 24 bp
+defensive), and nothing for overshoot. Mirror for bids.
+
+**Stale-quote loss bound.** A stale ask is hit after `F` rose to `F' > Q`. The loss is `F' - p`.
+Both rules give `p >= Q`, so the bound is `F' - Q` under both, the distance past the new fair price,
+which section 3's re-quote and off-market rules keep small. Second price makes `p = Q` the usual
+case when no other bid competes, so the expected loss per stale hit is the bound more often than
+today; the bound itself does not move.
+
+**The bot as a taker (its bid on a stale ask).** Today it pays its own limit `L`. Under second price
+it pays `max(Q_ask, c)`, at most `L`. For the stale ask at 49,450.37 it pays at least 49,450.37 and
+at most its bid: never worse than today.
+
+**Check.** `tests/test_defensive_mode.py` fills the bot's ask under both rules (a stub of each) and
+asserts the loss measure never exceeds `(F' - Q)` times the lots, and that under second price it is
+never lower than under today's rule.

@@ -9,6 +9,7 @@ from ..client import Client, RateBudget, SystemClock, UrllibTransport
 from ..keyfile import KeyFileError, read_key
 from .bot import EXIT_CONFIG, JsonLog, Maker
 from .config import ConfigError, load, sweep_settings
+from .status import status
 from .outside import CoinbaseBook, CrossChecked, KrakenTicker
 from .paper import PaperExchange
 from .sweep import sweep
@@ -44,18 +45,32 @@ def run_sweep(path, clock, log):
     return sweep(Client(base_url, key, UrllibTransport(SWEEP_TIMEOUT_S), clock, RateBudget(SWEEP_RATE, SWEEP_RATE, clock)), clock, log, SWEEP_MS)
 
 
+def run_status(path, clock):
+    try:
+        cfg = load(path)
+    except ConfigError as e:
+        print(f"refused: {e}")
+        return EXIT_CONFIG
+    text, code = status(cfg.state_file, clock.now_ms())
+    print(text)
+    return code
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m fbx_ccxt.maker", description="The FBX operator market maker (plan 2)")
     parser.add_argument("--config", required=True, help="the TOML settings file")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="quote on paper from live public prices; no key is read and no order is sent")
     mode.add_argument("--sweep", action="store_true", help="cancel every open order of the account, confirm none is left, and exit")
+    mode.add_argument("--status", action="store_true", help="print quoting normally, defensive since or stopped since from the state file; exit 0, 10, 11, or 12 for no state today")
     parser.add_argument("--seconds", type=int, default=0, help="stop a dry run after this long")
     args = parser.parse_args(argv)
     clock = SystemClock()
     log = JsonLog(sys.stdout, clock)
     if args.sweep:
         return run_sweep(args.config, clock, log)
+    if args.status:
+        return run_status(args.config, clock)
     try:
         cfg = load(args.config)
         key = None if args.dry_run else read_trade_key(cfg.key_file)

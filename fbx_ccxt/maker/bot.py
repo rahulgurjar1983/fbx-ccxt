@@ -27,7 +27,7 @@ FAUCET_SETTLE_MS = 2_000
 DAY_FIELDS = ("equity_micro", "btc_sats", "usdt_micros", "places", "fills", "fill_lots", "faucet", "claim_usdt", "claim_btc")
 
 
-DAY_OPTIONAL = ("faucet_retry_ms", "claim_net_usdt", "claim_net_btc", "reserve_used")
+DAY_OPTIONAL = ("faucet_retry_ms", "claim_net_usdt", "claim_net_btc", "reserve_used", "defensive_since_ms", "stopped_since_ms")
 
 
 class Stop(Exception):
@@ -105,6 +105,7 @@ class Maker:
                 self.log("stopped", exit=EXIT_STOPPED, reason="stop requested before start; nothing placed")
                 return EXIT_STOPPED
             self.load_budget()
+            self.wait_out_hard_stop()
             self.start()
             while True:
                 if self.stopping():
@@ -115,6 +116,26 @@ class Maker:
             return self.shutdown(s)
         except Exception as e:
             return self.shutdown(Stop(EXIT_FAULT, "unexpected error", error=f"{type(e).__name__}: {e}"))
+
+    def utc_day(self, at_ms=None):
+        return datetime.fromtimestamp((self.clock.now_ms() if at_ms is None else at_ms) / 1000, tz=timezone.utc).date().isoformat()
+
+    def wait_out_hard_stop(self):
+        state = self.read_state()
+        today = self.utc_day()
+        if state is None or state.get("day") != today or not state.get("stopped_since_ms"):
+            return
+        self.log("mode", mode="stopped", since_ms=state["stopped_since_ms"], reason="the day's hard loss limit was passed; no order until the next UTC day", day=today)
+        next_state = self.clock.now_ms() + self.cfg.state_every_ms
+        while self.utc_day() == today:
+            if self.stopping():
+                raise Stop(EXIT_STOPPED, "stop requested")
+            self.beat()
+            if self.clock.now_ms() >= next_state:
+                next_state = self.clock.now_ms() + self.cfg.state_every_ms
+                self.log("mode", mode="stopped", since_ms=state["stopped_since_ms"], day=today)
+            self.clock.sleep(self.cfg.loop_ms / 1000)
+        self.log("mode", mode="normal", reason="utc_day_rollover", stopped_since_ms=state["stopped_since_ms"])
 
     def stopping(self):
         return self.stop_requested() or os.path.exists(self.cfg.stop_file)
@@ -429,10 +450,12 @@ class Maker:
     def open_day(self, balance, mid):
         btc = balance.btc_available + balance.btc_reserved
         usdt = balance.usdt_available + balance.usdt_reserved
-        day = datetime.fromtimestamp(self.clock.now_ms() / 1000, tz=timezone.utc).date().isoformat()
+        day = self.utc_day()
         if self.day is None or self.day["day"] != day:
+            earlier = None
             if self.day is not None:
                 self.state_line("day_end", balance, mid)
+                earlier = self.day["defensive_since_ms"]
             self.day = self.load_day(day) or {
                 "day": day, "equity_micro": equity_micro(usdt, btc, mid), "btc_sats": btc, "usdt_micros": usdt,
                 "places": 0, "fills": 0, "fill_lots": 0, "faucet": 0, "claim_usdt": 0, "claim_btc": 0,
@@ -441,11 +464,32 @@ class Maker:
             self.next_state_ms = 0
             self.save_day()
             self.log("day", **self.day)
+            if earlier:
+                self.log("mode", mode="normal", reason="utc_day_rollover", defensive_since_ms=earlier)
+            if self.day["defensive_since_ms"]:
+                self.log("mode", mode="defensive", since_ms=self.day["defensive_since_ms"], resumed=True)
+
+    def hard_limit_usdt(self):
+        return self.cfg.loss_limit_usdt * (self.cfg.hard_loss_multiple if self.inventory is not None else 1)
+
+    def defensive(self):
+        return self.inventory is not None and bool(self.day["defensive_since_ms"])
+
+    def mode(self):
+        return "defensive" if self.defensive() else "normal"
 
     def check_loss(self, balance, mid):
         loss = self.loss_micro(balance, mid)
-        if loss > self.cfg.loss_limit_usdt * MICRO:
-            raise Stop(EXIT_LIMIT, "the day's loss passed its limit", loss_micro=loss, limit_usdt=self.cfg.loss_limit_usdt)
+        hard = self.hard_limit_usdt()
+        if loss > hard * MICRO:
+            self.day["stopped_since_ms"] = self.clock.now_ms()
+            raise Stop(EXIT_LIMIT, "the day's loss passed its hard limit", loss_micro=loss, limit_usdt=self.cfg.loss_limit_usdt, hard_limit_usdt=hard)
+        if self.inventory is not None and loss > self.cfg.loss_limit_usdt * MICRO and not self.day["defensive_since_ms"]:
+            self.day["defensive_since_ms"] = self.clock.now_ms()
+            self.next_state_ms = 0
+            self.save_day()
+            self.log("mode", mode="defensive", since_ms=self.day["defensive_since_ms"], reason="the day's loss passed its limit", loss_micro=loss,
+                     limit_usdt=self.cfg.loss_limit_usdt, hard_limit_usdt=hard)
 
     def loss_micro(self, balance, mid):
         held = equity_micro(balance.usdt_available + balance.usdt_reserved, balance.btc_available + balance.btc_reserved, mid)
@@ -468,7 +512,7 @@ class Maker:
                  fill_lots=self.day["fill_lots"], loss_micro=self.loss_micro(balance, mid), inventory_lots=(btc - self.day["btc_sats"]) // SATS_PER_LOT,
                  open_orders=len(self.live), usdt_micros=balance.usdt_available + balance.usdt_reserved, btc_sats=btc,
                  faucet_next_ms=self.faucet_next(), place_budget_status=self.budget_status(), reserve_used=self.day["reserve_used"],
-                 hourly_budget=self.inventory.hour if self.inventory is not None else None)
+                 hourly_budget=self.inventory.hour if self.inventory is not None else None, mode=self.mode(), mode_since_ms=self.day["defensive_since_ms"] or None)
 
     def report(self, balance, mid):
         self.refill_tokens()
@@ -688,7 +732,12 @@ class Maker:
         status = self.budget_status()
         if status in ("exhausted", "exchange_hold", "paced"):
             return
-        reservation, wanted = self.inventory.targets(variance, mid, band, btc, usdt, status == "minimum_quotes")
+        defensive = self.defensive()
+        if defensive:
+            reservation = mid
+            wanted = self.inventory.defensive_targets(variance, mid, band, btc, usdt, btc - self.day["btc_sats"])
+        else:
+            reservation, wanted = self.inventory.targets(variance, mid, band, btc, usdt, status == "minimum_quotes")
         bid = wanted.get("buy")
         self.room = {"buy": usdt // (bid.price + FEE_MICROS) if bid else 0, "sell": btc // SATS_PER_LOT}
         live = {o.side: o for o in self.live.values() if o.level == 0}
@@ -699,6 +748,11 @@ class Maker:
                     self.place_quote(q)
             for side, o in live.items():
                 q = wanted.get(side)
+                if q is None and defensive:
+                    self.write_gate()
+                    self.wrote = True
+                    self.cancel_one(o, "inventory_bound")
+                    continue
                 if q is None or self.held(side, 0) or not self.may_place(0):
                     continue
                 if self.tokens_milli <= max(2, self.cfg.place_budget_burst // 10) * 1000:
@@ -711,7 +765,7 @@ class Maker:
                     reason = "far"
                 elif o.lots > q.lots or (o.lots < q.lots and o.lots * 2 < q.lots):
                     reason = "size"
-                elif self.inventory.hour[side]["spent"] >= self.inventory.hour[side]["limit"] and (
+                elif not defensive and self.inventory.hour[side]["spent"] >= self.inventory.hour[side]["limit"] and (
                     (side == "buy" and o.price > q.price) or (side == "sell" and o.price < q.price)
                 ):
                     reason = "hourly_budget"

@@ -247,19 +247,21 @@ class Stops(unittest.TestCase):
         rig.at(8, lambda: setattr(rig.fx, "reference", moved(-200)))
         self.assertEqual(rig.run(20), EXIT_STOPPED)
         rig = rig_for(self)
-        rig.at(8, lambda: setattr(rig.fx, "usdt", rig.fx.usdt - 301_000_000))
+        rig.at(8, lambda: setattr(rig.fx, "usdt", rig.fx.usdt - 901_000_000))
         self.assertEqual(rig.run(20), EXIT_LIMIT)
         self.assertEqual(rig.fx.orders, {})
+        self.assertEqual(events(rig, "stopping")[0]["hard_limit_usdt"], 900)
 
 
 class Faucet(unittest.TestCase):
     def test_a_low_balance_claims_once_and_is_not_counted_as_profit_or_inventory(self):
         rig = rig_for(self, faucet=True)
         rig.fx.usdt, rig.fx.btc = 0, 0
-        rig.at(20, lambda: setattr(rig.fx, "usdt", rig.fx.usdt - 301_000_000))
+        rig.at(20, lambda: setattr(rig.fx, "usdt", rig.fx.usdt - 901_000_000))
         seen = {}
         rig.at(16, lambda: seen.setdefault("open", len(rig.fx.orders)))
         self.assertEqual(rig.run(40), EXIT_LIMIT)
+        self.assertEqual(events(rig, "stopping")[0]["hard_limit_usdt"], 900)
         self.assertEqual((rig.fx.faucet_claims, seen["open"]), (1, 2))
 
     def test_a_refused_claim_is_not_repeated_that_day(self):
