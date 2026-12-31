@@ -1,5 +1,7 @@
 # fbx-ccxt
 
+For AI agents: see [agents/](agents/)
+
 ## Purpose
 
 The Python client for the FBX exchange, and the operator market maker that gives the
