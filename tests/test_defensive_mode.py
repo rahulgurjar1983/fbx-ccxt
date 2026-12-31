@@ -69,16 +69,19 @@ class DefensiveQuotes(unittest.TestCase):
                 rig = rig_for(self, inventory_limit_lots=5)
                 rig.at(8, lambda lots=lots: setattr(rig.fx, "btc", rig.fx.btc + lots * SATS_PER_LOT))
                 lose(rig, cost)
+                seen = []
+                rig.at(20, lambda: seen.append({o.side for o in rig.fx.orders.values()}))
                 self.assertEqual(rig.run(24), EXIT_STOPPED)
-                self.assertEqual({o.side for o in rig.fx.orders.values()}, {kept})
+                self.assertEqual(seen, [{kept}])
                 self.assertIn("inventory_bound", {e["why"] for e in events(rig, "cancelled")})
 
     def test_inside_the_bound_the_side_that_adds_inventory_sits_farther_out(self):
         rig = rig_for(self, inventory_limit_lots=10)
         rig.at(8, lambda: setattr(rig.fx, "btc", rig.fx.btc + 5 * SATS_PER_LOT))
-        lose(rig, 340_000_000)
+        lose(rig, 400_000_000)
+        orders = {}
+        rig.at(20, lambda: orders.update({o.side: o for o in rig.fx.orders.values()}))
         self.assertEqual(rig.run(24), EXIT_STOPPED)
-        orders = {o.side: o for o in rig.fx.orders.values()}
         self.assertEqual(set(orders), {"buy", "sell"})
         self.assertGreater(bp_from_mid(orders["buy"].price), bp_from_mid(orders["sell"].price) + 5)
 
@@ -92,11 +95,10 @@ class DefensiveQuotes(unittest.TestCase):
 
         for i in range(8):
             rig.at(10 + 3 * i, hit)
+        seen = {}
+        rig.at(38, lambda: seen.update(held=rig.fx.btc + rig.fx.reserved_btc() - 10_000_000, buys=len(rig.fx.open_side("buy")), sells=len(rig.fx.open_side("sell"))))
         self.assertEqual(rig.run(40), EXIT_STOPPED)
-        held = rig.fx.btc + rig.fx.reserved_btc() - 10_000_000
-        self.assertEqual(held, 3 * SATS_PER_LOT)
-        self.assertEqual(rig.fx.open_side("buy"), [])
-        self.assertEqual(len(rig.fx.open_side("sell")), 1)
+        self.assertEqual(seen, {"held": 3 * SATS_PER_LOT, "buys": 0, "sells": 1})
 
 
 class HardStop(unittest.TestCase):
@@ -130,10 +132,13 @@ class HardStop(unittest.TestCase):
         self.assertEqual(events(rig, "mode")[-1]["mode"], "stopped")
         restart(rig)
         jump_a_day(rig, 10)
-        self.assertEqual(rig.run(40), EXIT_STOPPED)
+        seen = []
+        rig.at(10.1, lambda: None)
+        rig.at(57_660, lambda: seen.append({o.side for o in rig.fx.orders.values()}))
+        self.assertEqual(rig.run(57_700), EXIT_STOPPED)
         self.assertGreater(len(rig.places()), placed)
         self.assertEqual(events(rig, "mode")[-1]["mode"], "normal")
-        self.assertEqual({o.side for o in rig.fx.orders.values()}, {"buy", "sell"})
+        self.assertEqual(seen, [{"buy", "sell"}])
 
     def test_a_stopped_bot_honours_the_stop_file_and_beats_the_watchdog(self):
         rig = rig_for(self)
@@ -151,21 +156,26 @@ class Rollover(unittest.TestCase):
         rig = rig_for(self)
         lose(rig, SOFT)
         jump_a_day(rig, 20)
-        self.assertEqual(rig.run(60), EXIT_STOPPED)
+        seen = []
+        rig.at(57_660, lambda: seen.append(sorted((o.side, o.lots) for o in rig.fx.orders.values())))
+        self.assertEqual(rig.run(57_700), EXIT_STOPPED)
         modes = [e["mode"] for e in events(rig, "mode")]
         self.assertEqual(modes, ["defensive", "normal"])
         self.assertEqual(events(rig, "mode")[-1]["reason"], "utc_day_rollover")
-        self.assertTrue(any(o.lots > 1 for o in rig.fx.orders.values()))
-        self.assertEqual({o.side for o in rig.fx.orders.values()}, {"buy", "sell"})
+        [book] = seen
+        self.assertEqual({side for side, _ in book}, {"buy", "sell"})
+        self.assertTrue(any(lots > 1 for _, lots in book))
 
     def test_a_restart_inside_the_day_is_still_defensive(self):
         rig = rig_for(self)
         lose(rig, SOFT)
         self.assertEqual(rig.run(16), EXIT_STOPPED)
         restart(rig)
+        seen = []
+        rig.at(12, lambda: seen.append({o.lots for o in rig.fx.orders.values()}))
         self.assertEqual(rig.run(16), EXIT_STOPPED)
+        self.assertEqual(seen, [{1}])
         self.assertEqual([e["mode"] for e in events(rig, "mode")], ["defensive", "defensive"])
-        self.assertTrue(all(o.lots == 1 for o in rig.fx.orders.values()))
 
 
 class Status(unittest.TestCase):
@@ -251,10 +261,10 @@ class SecondPrice(unittest.TestCase):
 
                 def hit():
                     [ask] = rig.fx.open_side("sell")
-                    quote = ask.price
+                    quote, lots = ask.price, ask.lots
                     p = self.fill_price(rule, quote, quote + 20_000, quote + 5_000)
-                    rig.fx.fill(ask.id, ask.lots, price=p)
-                    seen.update(quote=quote, price=p, lots=ask.lots)
+                    rig.fx.fill(ask.id, lots, price=p)
+                    seen.update(quote=quote, price=p, lots=lots)
                     new = moved(2000)
                     rig.outside.mid = new
                     rig.fx.reference = new
