@@ -210,8 +210,8 @@ pulls, jump pause, order budget and dead-man gate as normal quoting.
   24 bp from the mid where normal is 12 bp), still clipped into the collar.
 - Inventory: measured as BTC held minus the day's starting BTC. Inside `inventory_limit_lots`
   (400, 0.04 BTC) the side that adds inventory sits a further `spread_floor_bp` times
-  `|inventory| / limit` farther out (up to 12 bp); at or beyond the limit that side is not quoted and
-  a resting order on it is cancelled, so only the side that reduces inventory stays. With zero
+  `|inventory| / limit` farther out (up to 12 bp); at or beyond the limit that side is not quoted at
+  the defensive gap: section 11 keeps one far lot there so the book stays two-sided. With zero
   inventory both sides quote at the plain defensive gap.
 - No new risk: one fill moves inventory by at most 1 lot, and the adding side stops at the bound.
   From 300 to 900 USDT of further loss at that size and bound needs a 30% price move on 0.04 BTC.
@@ -276,3 +276,47 @@ at most its bid: never worse than today.
 **Check.** `tests/test_defensive_mode.py` fills the bot's ask under both rules (a stub of each) and
 asserts the loss measure never exceeds `(F' - Q)` times the lots, and that under second price it is
 never lower than under today's rule.
+
+## 11. The withdrawn side keeps one far lot (2027-01-01)
+
+Class A for the quote logic (it adds a resting order in a risk mode), B for the rest. Owner approved
+2027-01-01. Applies to defensive mode only; the hard stop of section 9 is unchanged and still
+cancels everything.
+
+**What happened.** Long past the bound, section 9 withdrew the bid, so on the pilot a visiting agent
+saw asks and no bids. A one-sided book is not a market.
+
+**Change.** On the side that adds inventory, at or beyond `inventory_limit_lots`, the bot rests ONE
+order instead of none:
+
+- Size: 1 lot (0.0001 BTC, the exchange minimum, about US$5). Not a setting.
+- Distance: `defensive_far_spread_multiple` times the normal half-spread from the outside mid. Default
+  4, so 4 * 12 bp = 48 bp where normal is 12 bp (twice the defensive gap of 24 bp). Clipped into the
+  collar exactly like every other quote: a bid never above `buy_max` and never below the collar edge,
+  an ask never below `sell_min` and never above its edge, and always at least 1 tick off the mid.
+- Cap: the far lot is quoted only while the inventory that adds is under the bound plus
+  `defensive_far_extra_lots` (default 10 lots, 0.001 BTC). Past that the side is withdrawn as in
+  section 9. Setting it to 0 restores section 9 exactly.
+- A resting order on that side nearer than the far price is cancelled with reason `inventory_bound`
+  and the far lot is placed in its place. The far order follows the mid by the normal re-quote rules.
+- Absent keys take the defaults. Load refuses a multiple under `defensive_spread_multiple` or over 20,
+  and extra lots under 0 or over 50.
+
+**Worst-case extra loss per day.** Let `P` be the BTC price, `lot` = 0.0001 BTC, `n` =
+`defensive_far_extra_lots` = 10, `w` = 48 bp = 0.0048, `X` the fall in the price after the fills.
+
+- Extra inventory at most `n * lot` = 10 * 0.0001 = 0.001 BTC (at `P` = 50,000: 50 USDT of BTC).
+- A far fill is bought `w` under the mid, so the loss is `n * lot * P * (X - w)` = 0.001 * 50,000 *
+  (X - 0.0048) = 50 * (X - 0.0048) USDT.
+- A 10% fall: 50 * 0.0952 = 4.76 USDT. The 30% fall of section 9: 50 * 0.2952 = 14.76 USDT.
+- The ceiling, price to zero (X = 1): 50 * 0.9952 = 49.76 USDT, under 50 USDT, 5.5% of the 900 USDT
+  hard limit. The short side is the mirror: the rise is unbounded, so the tested bound is the
+  hard limit, which still cancels everything; at a 100% rise the same 50 * (1 - 0.0048) = 49.76
+  USDT.
+- The day's baseline resets at the UTC day, so the bound is per day.
+
+**Checks.** `tests/test_defensive_far_order.py`: long and short at the bound keep a two-sided book
+with one lot at 48 bp on the adding side; a nearer resting order is replaced; the distance key moves
+the price; the cap of extra lots withdraws the side; 0 extra lots restores section 9; the collar
+clips the price; absent keys equal the defaults; the example settings state the keys; load refuses
+bad values; the hard stop still cancels the far order.

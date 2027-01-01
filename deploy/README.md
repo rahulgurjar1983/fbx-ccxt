@@ -74,6 +74,7 @@ standard library.
 | `loss_limit_usdt` | 300 | the day's trading loss, with held BTC marked at one price; over it the bot stays up in defensive mode until the UTC day ends: one lot a side, twice the gap, the inventory-adding side cut at `inventory_limit_lots` |
 | `hard_loss_multiple` | 3 | over `loss_limit_usdt` times this (900): cancel all, exit 4, and no order until the next UTC day |
 | `defensive_lots`, `defensive_spread_multiple` | 1, 2 | size and gap multiple in defensive mode |
+| `defensive_far_spread_multiple`, `defensive_far_extra_lots` | 4, 10 | where the inventory-adding side is withdrawn, one lot rests this many times the normal half-spread from the mid (48 bp), for at most 10 lots past the bound; 0 lots withdraws the side |
 | `jump_bp`, `_window_ms`, `_pause_ms` | 100, 60,000, 120,000 | a 1% move inside a minute pulls all for two minutes |
 | `cross_url`, `cross_apart_bp` | Kraken, 50 | pull when Coinbase and Kraken are 0.5% apart, or Kraken is silent for 15 s |
 | `divergence_stop_bp`, `_resume_bp` | 100, 50 | pull when our reference is 1% from the outside mid; back within 0.5% |
