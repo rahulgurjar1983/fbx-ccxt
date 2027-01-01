@@ -5,6 +5,8 @@ import sys
 import tempfile
 
 
+SERVICE = os.environ.get("FBX_SERVICE", "fbx-maker.service")
+
 TESTS = """import sys, unittest
 sys.path.insert(0, ".")
 suite = unittest.defaultTestLoader.discover("tests")
@@ -41,9 +43,9 @@ def update(source, releases):
         switch.symlink_to(released.name)
         switch.replace(active)
         try:
-            status = subprocess.run(["systemctl", "--user", "is-active", "--quiet", "fbx-maker.service"])
+            status = subprocess.run(["systemctl", "--user", "is-active", "--quiet", SERVICE])
             if status.returncode == 0:
-                subprocess.run(["systemctl", "--user", "try-restart", "fbx-maker.service"], check=True)
+                subprocess.run(["systemctl", "--user", "try-restart", SERVICE], check=True)
             elif status.returncode not in (3, 4):
                 status.check_returncode()
         except subprocess.CalledProcessError:

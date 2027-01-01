@@ -68,6 +68,11 @@ class MakerUpdate(unittest.TestCase):
         self.assertEqual((active / ".revision").read_text().strip(), revision)
         self.assertEqual(self.log.read_text().splitlines(), ["--user try-restart fbx-maker.service"] * 2)
 
+    def test_the_service_to_restart_can_be_named(self):
+        self.env["FBX_SERVICE"] = "fbx-momentum.service"
+        self.assertEqual(self.update().returncode, 0)
+        self.assertEqual(self.log.read_text().splitlines(), ["--user try-restart fbx-momentum.service"])
+
     def test_user_timer_runs_every_five_minutes(self):
         self.assertIn("OnCalendar=*:0/5", (DEPLOY / "fbx-maker-update.timer").read_text())
         service = (DEPLOY / "fbx-maker-update.service").read_text()

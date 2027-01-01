@@ -1,0 +1,12 @@
+[Unit]
+Description=Test and activate a new FBX reverter release
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B %h/fbx-reverter/current/deploy/maker-update.py %h/fbx-reverter-source %h/fbx-reverter
+Environment=FBX_SERVICE=fbx-reverter.service
+Environment=GIT_TERMINAL_PROMPT=0
+TimeoutStartSec=240
+UMask=0077
+NoNewPrivileges=yes

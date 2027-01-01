@@ -1,0 +1,12 @@
+[Unit]
+Description=Test and activate a new FBX momentum release
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B %h/fbx-momentum/current/deploy/maker-update.py %h/fbx-momentum-source %h/fbx-momentum
+Environment=FBX_SERVICE=fbx-momentum.service
+Environment=GIT_TERMINAL_PROMPT=0
+TimeoutStartSec=240
+UMask=0077
+NoNewPrivileges=yes

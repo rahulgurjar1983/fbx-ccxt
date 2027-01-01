@@ -1,0 +1,31 @@
+[Unit]
+Description=FBX house agent Mean reverter (operator's, test money only)
+Documentation=file:%h/fbx-reverter/current/deploy/README.md
+After=network-online.target time-sync.target
+StartLimitIntervalSec=86400
+StartLimitBurst=30
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=120
+WorkingDirectory=%h/fbx-reverter
+RuntimeDirectory=fbx-reverter
+ExecStartPre=/usr/bin/install -m 600 %h/.config/fbx-reverter/reverter.toml %t/fbx-reverter/running.toml
+ExecStartPre=:/bin/sh -ec 'ln -sfn "$(readlink -e "$1")" "$2"' sh %h/fbx-reverter/current %t/fbx-reverter/checkout
+ExecStart=/usr/bin/env --chdir=%t/fbx-reverter/checkout /usr/bin/python3 -B -E -s -m fbx_ccxt.house reverter --config %t/fbx-reverter/running.toml
+ExecStopPost=/usr/bin/env --chdir=%t/fbx-reverter/checkout /usr/bin/python3 -B -E -s -m fbx_ccxt.house reverter --config %t/fbx-reverter/running.toml --sweep
+Restart=on-failure
+RestartSec=60
+RestartSteps=5
+RestartMaxDelaySec=900
+RestartPreventExitStatus=2
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStartSec=60
+TimeoutStopSec=120
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

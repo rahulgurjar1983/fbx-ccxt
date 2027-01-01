@@ -1,0 +1,23 @@
+base_url = "https://pilot.fbatchex.com"
+environment = "certification"
+key_file = "/home/fbxmaker/.config/fbx-reverter/key.json"
+state_file = "/home/fbxmaker/.local/state/fbx-reverter/day.json"
+stop_file = "/home/fbxmaker/.local/state/fbx-reverter/STOP"
+seed = 202
+
+quote_bp = 50
+min_quote_bp = 35
+skew_bp_per_lot = 4
+requote_bp = 10
+lots = 2
+max_position_lots = 6
+day_lots_limit = 24
+loss_limit_usdt = 25
+
+min_offset_s = 3
+max_offset_s = 57
+max_errors = 5
+rate_per_second = 2
+rate_burst = 2
+faucet = true
+faucet_below_usdt = 500

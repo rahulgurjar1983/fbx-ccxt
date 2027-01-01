@@ -1,0 +1,24 @@
+base_url = "https://pilot.fbatchex.com"
+environment = "certification"
+key_file = "/home/fbxmaker/.config/fbx-momentum/key.json"
+state_file = "/home/fbxmaker/.local/state/fbx-momentum/day.json"
+stop_file = "/home/fbxmaker/.local/state/fbx-momentum/STOP"
+seed = 101
+
+lookback_min = 10
+threshold_bp = 30
+through_bp = 20
+max_lots = 3
+cooldown_min = 5
+max_orders_day = 16
+max_position_lots = 10
+loss_limit_usdt = 25
+outside_max_age_ms = 30000
+
+min_offset_s = 3
+max_offset_s = 57
+max_errors = 5
+rate_per_second = 2
+rate_burst = 2
+faucet = true
+faucet_below_usdt = 500
