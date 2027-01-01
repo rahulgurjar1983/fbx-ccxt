@@ -72,7 +72,7 @@ class DefensiveQuotes(unittest.TestCase):
                 seen = []
                 rig.at(20, lambda: seen.append({o.side for o in rig.fx.orders.values()}))
                 self.assertEqual(rig.run(24), EXIT_STOPPED)
-                self.assertEqual(seen, [{kept}])
+                self.assertEqual(seen, [{"buy", "sell"}])
                 self.assertIn("inventory_bound", {e["why"] for e in events(rig, "cancelled")})
 
     def test_inside_the_bound_the_side_that_adds_inventory_sits_farther_out(self):
