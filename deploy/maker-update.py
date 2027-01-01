@@ -35,7 +35,9 @@ def update(source, releases):
         checkout.mkdir()
         git(source, "archive", "--format=tar", "-o", str(archive), revision)
         subprocess.run(["tar", "-xf", str(archive), "-C", str(checkout)], check=True)
-        subprocess.run([sys.executable, "-I", "-B", "-c", TESTS], cwd=checkout, check=True)
+        test_env = os.environ.copy()
+        test_env.pop("FBX_SERVICE", None)
+        subprocess.run([sys.executable, "-I", "-B", "-c", TESTS], cwd=checkout, env=test_env, check=True)
         (checkout / ".revision").write_text(f"{revision}\n")
         released = releases / f"{revision}-{stage.name}"
         checkout.rename(released)

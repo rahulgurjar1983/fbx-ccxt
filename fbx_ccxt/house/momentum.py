@@ -16,6 +16,7 @@ class Config(Common):
     cooldown_min: int = 5
     max_orders_day: int = 16
     outside_max_age_ms: int = 30_000
+    public_name: str = "house-momentum"
 
 
 def validate(c):

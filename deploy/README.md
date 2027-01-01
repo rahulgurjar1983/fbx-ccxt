@@ -168,6 +168,12 @@ systemctl --user daemon-reload
 systemctl --user enable --now fbx-<name>.service fbx-<name>-update.timer
 ```
 
+The updater tests the candidate release with `FBX_SERVICE` unset. After a passing test run it switches
+`current` and uses `FBX_SERVICE` to restart the configured unit if it is running. If an installed
+agent's old updater fails its tests because of this variable, run
+`git -C ~/fbx-<name>-source pull --ff-only origin main` and repeat the updater command from the install
+steps above once to activate the fix.
+
 - The dry run reads public prices only, needs no key, and prints each order it would send as a
   `would_place` line. Momentum prints nothing for its first 10 minutes while it gathers prices.
 - The settings are in `deploy/<name>.example.toml`; the bot refuses a setting outside its caps (exit 2).
@@ -179,10 +185,17 @@ systemctl --user enable --now fbx-<name>.service fbx-<name>-update.timer
   for no state today.
 - **Restarts**: exit 3 (five errors in a row) restarts after 60 s, rising to 15 minutes, at most 30 starts a
   day. Exit 2 (a bad setting) never restarts.
-- **Each day**: `journalctl --user -u fbx-<name> --since today -o cat | grep -E '"event": "(placed|skip|loss_stop|error|stopping)"'`
+- **Each day**: `journalctl --user -u fbx-<name> --since today -o cat | grep -E '"event": "(placed|skip|loss_stop|error|public_name_failed|stopping)"'`
   and `cat ~/.local/state/fbx-<name>/day.json`. The days' orders, traded lots and start of day are there.
 
 ## Label it as the operator's
+
+At startup the agent uses its trade key to set both its league alias and its leaderboard name from
+`public_name`, which defaults to `house-momentum` or `house-reverter`. The exchange accepts 3 to 20
+letters, digits or dashes for the name. The agent reads `GET /v1/leaderboard/me` and only sends
+`POST /v1/leaderboard/me` when the name differs. It registers the league alias with
+`POST /v1/account/agent` on each start. If a naming request is refused, the agent logs one
+`public_name_failed` line for that failure and continues trading.
 
 The league and leaderboard show an account as the operator's (`operator: true`, listed apart, never
 ranked) when its row in the exchange's identity database, table `leaderboard_profile`, has
@@ -192,11 +205,10 @@ authenticator). The operator does, once per agent:
 
 1. Sign up a normal account on the page and make a `trade` key (API keys). Store it with the
    `python3 -m fbx_ccxt.keyfile` prompt above.
-2. Name it. Sign `POST /v1/account/agent` with that key and a name such as `house-momentum` or
-   `house-reverter`.
-3. Set `UPDATE leaderboard_profile SET operator = true WHERE account = '<account id>'` in the
+2. Set `UPDATE leaderboard_profile SET operator = true WHERE account = '<account id>'` in the
    identity database.
-4. Check `GET /v1/leaderboard?period=week`: the agent is in `operator`, not `ranked`.
+3. After the agent starts, check `GET /v1/leaderboard?period=week` for its configured name in the
+   `operator` list.
 
 The weekly challenge takes the operator account with the lowest account id as "the bot". Compare the
 three account ids first so the maker stays that account.

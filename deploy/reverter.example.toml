@@ -4,6 +4,7 @@ key_file = "/home/fbxmaker/.config/fbx-reverter/key.json"
 state_file = "/home/fbxmaker/.local/state/fbx-reverter/day.json"
 stop_file = "/home/fbxmaker/.local/state/fbx-reverter/STOP"
 seed = 202
+public_name = "house-reverter"
 
 quote_bp = 50
 min_quote_bp = 35
