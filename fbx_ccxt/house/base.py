@@ -223,8 +223,28 @@ class Agent:
         self.state = self.read_state()
         self.client.markets()
         self.log("started", agent=self.name, seed=self.cfg.seed, dry_run=self.dry)
-        if not self.dry and sweep(self.client, self.clock, self.log, SWEEP_MS) != 0:
-            raise Stop(EXIT_FAULT, "leftover orders did not go")
+        if not self.dry:
+            if sweep(self.client, self.clock, self.log, SWEEP_MS) != 0:
+                raise Stop(EXIT_FAULT, "leftover orders did not go")
+            self.set_public_names()
+
+    def set_public_names(self):
+        name = self.cfg.public_name
+        leaderboard = "/v1/leaderboard/me"
+        try:
+            current = self.client.call("GET", leaderboard)
+            if not isinstance(current, dict) or not isinstance(current.get("name"), str):
+                raise Refusal(200, "answer", "leaderboard has no name")
+            if current["name"] != name:
+                self.client.call("POST", leaderboard, {"name": name})
+        except (Refusal, TransportError) as e:
+            self.log("public_name_failed", path=leaderboard, why=str(e))
+
+        alias = "/v1/account/agent"
+        try:
+            self.client.call("POST", alias, {"name": name, "model": "rule-based, operator's house agent"})
+        except (Refusal, TransportError) as e:
+            self.log("public_name_failed", path=alias, why=str(e))
 
     def shutdown(self, stop):
         self.log("stopping", reason=stop.why, exit=stop.code, **stop.fields)

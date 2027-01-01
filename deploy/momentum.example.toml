@@ -4,6 +4,7 @@ key_file = "/home/fbxmaker/.config/fbx-momentum/key.json"
 state_file = "/home/fbxmaker/.local/state/fbx-momentum/day.json"
 stop_file = "/home/fbxmaker/.local/state/fbx-momentum/STOP"
 seed = 101
+public_name = "house-momentum"
 
 lookback_min = 10
 threshold_bp = 30

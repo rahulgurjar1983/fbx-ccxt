@@ -13,6 +13,7 @@ class Config(Common):
     requote_bp: int = 10
     lots: int = 2
     day_lots_limit: int = 24
+    public_name: str = "house-reverter"
 
 
 def validate(c):

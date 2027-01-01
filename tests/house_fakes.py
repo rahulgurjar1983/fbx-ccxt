@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import tempfile
 
 from fakes import MID, FakeClock, FakeExchange
@@ -25,6 +26,39 @@ class HouseExchange(FakeExchange):
         self.outside_age_ms = 1_000
         self.outside_reason = None
         self.with_outside = True
+        self.leaderboard_name = "trader-test"
+        self.leaderboard_hidden = False
+        self.agent_profile = None
+
+    def route(self, method, target, path, body, parsed, headers):
+        if path not in ("/v1/leaderboard/me", "/v1/account/agent"):
+            return super().route(method, target, path, body, parsed, headers)
+        problem = self.check_signature(method, target, body, headers)
+        if problem:
+            return problem
+        profile = {"name": self.leaderboard_name, "hidden": self.leaderboard_hidden, "name_changeable_at": None}
+        if method == "GET" and path == "/v1/leaderboard/me" and not body:
+            return self.answer(200, {
+                **profile, "period": "all", "sort": "return", "rank": None, "ranked": False,
+                "reason": "operator", "pnl": "0", "not_counted": "0", "return_percent": "0", "fills": 0, "warming": False,
+            })
+        if method != "POST":
+            return self.refuse(404, "not_found")
+        if headers.get("Content-Type") != "application/json" or not isinstance(parsed, dict):
+            return self.refuse(400, "bad_request")
+        name = parsed.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9-]{3,20}", name):
+            return self.refuse(400, "name_unfit")
+        if path == "/v1/account/agent":
+            model = parsed.get("model")
+            if set(parsed) != {"name", "model"} or not isinstance(model, str) or not 1 <= len(model) <= 100:
+                return self.refuse(400, "bad_request")
+            self.agent_profile = {**parsed, "source": None, "share_detail": False}
+            return self.answer(200, {"agent": self.agent_profile})
+        if set(parsed) != {"name"} or name.lower().startswith("trader-"):
+            return self.refuse(400, "name_unfit")
+        self.leaderboard_name = name
+        return self.answer(200, {**profile, "name": name})
 
     def markets(self):
         status, headers, raw = super().markets()
