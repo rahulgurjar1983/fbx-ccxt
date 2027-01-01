@@ -53,6 +53,7 @@ class Rig:
         self.out = io.StringIO()
         self.events = []
         self.end_ms = None
+        self.final = None
         self.clock.hooks.append(self.fire)
         self.agent = agent(self.cfg, DryClient(self.client) if dry else self.client, self.clock, JsonLog(self.out, self.clock), self.stop_requested)
 
@@ -65,7 +66,10 @@ class Rig:
             e[1]()
 
     def stop_requested(self):
-        return self.end_ms is not None and self.clock.now_ms() >= self.end_ms
+        stop = self.end_ms is not None and self.clock.now_ms() >= self.end_ms
+        if stop and self.final is None:
+            self.final = dict(self.fx.orders)
+        return stop
 
     def run(self, seconds):
         self.end_ms = self.clock.now_ms() + int(seconds * 1000)
@@ -81,5 +85,6 @@ class Rig:
     def cancel_alls(self):
         return self.fx.paths("DELETE", "/v1/orders")
 
-    def lots(self, n):
-        return n * 10_000
+    def trade(self, lots):
+        self.fx.btc += lots * 10_000
+        self.fx.usdt -= lots * MID

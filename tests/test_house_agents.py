@@ -39,6 +39,14 @@ class MomentumRule(unittest.TestCase):
     def test_a_move_exactly_at_the_threshold_sends_nothing(self):
         self.assertEqual(run_jump(self, THRESHOLD_TICKS).places(), [])
 
+    def test_a_move_of_exactly_the_threshold_in_basis_points_sends_nothing_and_one_tick_more_sends(self):
+        for ticks, orders in ((15_000, 0), (15_001, 1)):
+            rig = Rig(self, "momentum")
+            rig.fx.outside = 5_000_000
+            rig.at(600, lambda: setattr(rig.fx, "outside", 5_000_000 + ticks))
+            rig.run(660)
+            self.assertEqual(len(rig.places()), orders)
+
     def test_one_tick_over_the_threshold_sends_one_buy_through_the_reference(self):
         rig = run_jump(self, THRESHOLD_TICKS + 1)
         self.assertEqual(rig.places(), [{"client_id": rig.places()[0]["client_id"], "side": "buy", "price": ask_at(MID, 20), "lots": 1, "tif": "ioc"}])
@@ -82,7 +90,7 @@ class MomentumRule(unittest.TestCase):
 
     def test_the_position_bound_refuses_a_buy_but_not_a_sell(self):
         def long(rig):
-            rig.at(300, lambda: setattr(rig.fx, "btc", rig.fx.btc + rig.lots(10)))
+            rig.at(300, lambda: rig.trade(10))
         self.assertEqual(run_jump(self, 100_000, setup=long).places(), [])
         self.assertEqual(len(run_jump(self, -100_000, setup=long).places()), 1)
 
@@ -136,7 +144,7 @@ class MomentumRule(unittest.TestCase):
 
 
 def quotes(rig):
-    return sorted((o.side, o.price, o.lots) for o in rig.fx.orders.values())
+    return sorted((o.side, o.price, o.lots) for o in rig.final.values())
 
 
 class ReverterRule(unittest.TestCase):
@@ -147,20 +155,20 @@ class ReverterRule(unittest.TestCase):
 
     def test_long_at_the_bound_drops_the_bid_and_pulls_the_ask_in(self):
         rig = Rig(self, "reverter")
-        rig.at(65, lambda: setattr(rig.fx, "btc", rig.fx.btc + rig.lots(6)))
-        rig.run(130)
+        rig.at(65, lambda: rig.trade(6))
+        rig.run(200)
         self.assertEqual(quotes(rig), [("sell", ask_at(MID, 35), 2)])
 
     def test_short_at_the_bound_mirrors_it(self):
         rig = Rig(self, "reverter")
-        rig.at(65, lambda: setattr(rig.fx, "btc", rig.fx.btc - rig.lots(6)))
-        rig.run(130)
+        rig.at(65, lambda: rig.trade(-6))
+        rig.run(200)
         self.assertEqual(quotes(rig), [("buy", bid_at(MID, 35), 2)])
 
     def test_inside_the_bound_both_sides_rest_and_the_reducing_one_is_nearer(self):
         rig = Rig(self, "reverter")
-        rig.at(65, lambda: setattr(rig.fx, "btc", rig.fx.btc + rig.lots(4)))
-        rig.run(130)
+        rig.at(65, lambda: rig.trade(4))
+        rig.run(200)
         self.assertEqual(quotes(rig), [("buy", bid_at(MID, 50), 2), ("sell", ask_at(MID, 35), 2)])
 
     def test_it_moves_its_quotes_when_the_reference_moves_and_not_for_a_small_move(self):
@@ -169,7 +177,7 @@ class ReverterRule(unittest.TestCase):
         rig.at(65, lambda: setattr(rig.fx, "reference", MID * 10_003 // 10_000))
         rig.at(115, lambda: placed.append(len(rig.places())))
         rig.at(125, lambda: setattr(rig.fx, "reference", MID * 10_040 // 10_000))
-        rig.run(200)
+        rig.run(260)
         moved = MID * 10_040 // 10_000
         self.assertEqual(placed, [2])
         self.assertEqual(quotes(rig), [("buy", bid_at(moved, 50), 2), ("sell", ask_at(moved, 50), 2)])
@@ -177,34 +185,34 @@ class ReverterRule(unittest.TestCase):
     def test_a_large_rise_never_crosses_its_own_ask(self):
         rig = Rig(self, "reverter")
         rig.at(65, lambda: setattr(rig.fx, "reference", MID * 10_100 // 10_000))
-        rig.run(130)
+        rig.run(200)
         self.assertEqual(rig.fx.self_trade_refusals, 0)
-        self.assertEqual(len(rig.fx.orders), 2)
+        self.assertEqual(len(rig.final), 2)
 
     def test_a_stray_order_is_cancelled_at_the_start(self):
         rig = Rig(self, "reverter")
         rig.fx.add_order("buy", MID - 5_000, 5)
         rig.run(70)
-        self.assertEqual(len(rig.fx.orders), 2)
+        self.assertEqual(len(rig.final), 2)
 
     def test_no_reference_cancels_everything(self):
         rig = Rig(self, "reverter")
         rig.at(65, lambda: setattr(rig.fx, "reference", None))
-        rig.run(130)
-        self.assertEqual(rig.fx.orders, {})
+        rig.run(200)
+        self.assertEqual(rig.final, {})
 
     def test_the_daily_lot_cap_cancels_and_idles(self):
         rig = Rig(self, "reverter", day_lots_limit=3)
-        rig.at(65, lambda: setattr(rig.fx, "btc", rig.fx.btc + rig.lots(4)))
+        rig.at(65, lambda: rig.trade(4))
         rig.run(200)
-        self.assertEqual(rig.fx.orders, {})
+        self.assertEqual(rig.final, {})
         self.assertEqual(len(rig.places()), 2)
 
     def test_over_the_loss_limit_cancels_and_stays_out(self):
         rig = Rig(self, "reverter")
         rig.at(65, lambda: setattr(rig.fx, "usdt", rig.fx.usdt - 26_000_000))
         rig.run(200)
-        self.assertEqual(rig.fx.orders, {})
+        self.assertEqual(rig.final, {})
         self.assertEqual(len(rig.places()), 2)
 
     def test_a_dry_run_sends_no_order(self):
@@ -274,7 +282,7 @@ class Status(unittest.TestCase):
         with open(path, "w") as f:
             f.write(f'base_url = "http://127.0.0.1:8080"\nenvironment = "local"\nkey_file = "k"\nstate_file = "{rig.cfg.state_file}"\nstop_file = "s"\nseed = 1\n')
         with contextlib.redirect_stdout(out):
-            code = main([kind, "--config", path, "--status"])
+            code = main([kind, "--config", path, "--status"], rig.clock)
         return code, out.getvalue()
 
     def test_status_says_no_state_then_active_then_stopped(self):
@@ -283,7 +291,7 @@ class Status(unittest.TestCase):
         rig.run(90)
         self.assertEqual(self.status(rig, "momentum"), (0, "active\n"))
         rig = Rig(self, "reverter")
-        rig.at(30, lambda: setattr(rig.fx, "usdt", rig.fx.usdt - 26_000_000))
+        rig.at(65, lambda: setattr(rig.fx, "usdt", rig.fx.usdt - 26_000_000))
         rig.run(200)
         code, text = self.status(rig, "reverter")
         self.assertEqual(code, 11)
@@ -311,11 +319,12 @@ class RunFiles(unittest.TestCase):
 
     def test_the_runbook_covers_both_agents(self):
         text = read(os.path.join(DEPLOY, "README.md"))
-        for name in ("momentum", "reverter"):
-            self.assertRegex(text, rf"(?m)^## .*{name}")
-            self.assertIn(f"~/.config/fbx-{name}/", text)
-            self.assertIn(f"fbx_ccxt.house {name}", text)
-            self.assertIn(f"deploy/{name}.example.toml", text)
+        self.assertRegex(text, r"(?m)^## House agents: Momentum and Mean reverter")
+        self.assertRegex(text, r"(?m)^## Install an agent \(momentum or reverter\)")
+        self.assertRegex(text, r"(?m)^## Label it as the operator's")
+        for line in ("~/.config/fbx-<name>/<name>.toml", "fbx_ccxt.house <name>", "deploy/<name>.example.toml", "FBX_SERVICE=fbx-<name>.service",
+                     "systemctl --user enable --now fbx-<name>.service fbx-<name>-update.timer", "leaderboard_profile SET operator = true"):
+            self.assertIn(line, text)
 
     def test_the_spec_exists_and_states_the_volume_arithmetic(self):
         text = read(os.path.join(ROOT, "specs", "003-house-agents-v0.md"))

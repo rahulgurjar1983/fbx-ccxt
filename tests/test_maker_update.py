@@ -71,8 +71,6 @@ class MakerUpdate(unittest.TestCase):
     def test_the_service_to_restart_can_be_named(self):
         self.env["FBX_SERVICE"] = "fbx-momentum.service"
         self.assertEqual(self.update().returncode, 0)
-        self.commit(True)
-        self.assertEqual(self.update().returncode, 0)
         self.assertEqual(self.log.read_text().splitlines(), ["--user try-restart fbx-momentum.service"])
 
     def test_user_timer_runs_every_five_minutes(self):

@@ -125,3 +125,78 @@ cat ~/.local/state/fbx-maker/day.json
 - The clock is synchronised (signing allows 5 s).
 - `day.json` has today's starting equity and BTC; the page shows the account's balance.
 - The hourly `state` line and the `day_end` line give orders, fills, balances, loss, the order allowance and the next faucet claim time in UTC milliseconds.
+
+## House agents: Momentum and Mean reverter
+
+Two small agents that give the pilot's league opponents beside the market maker (plan 3,
+`specs/003-house-agents-v0.md`). They are the operator's, on test money, each with its own account and
+trade key, and each runs as its own systemd user unit from its own release tree. They use the same
+checkout, updater and unit pattern as the maker above. Replace `<name>` with `momentum` or `reverter`
+below; every `~/.config/fbx-<name>/` path is per agent.
+
+**What each does** (this text is also the public description).
+
+- **Momentum** follows the price. Once a minute it compares the outside BTC price with the price 10
+  minutes ago. If it moved more than 0.30 percent, it sends one small order (1 to 3 lots, bigger for
+  bigger moves) in the direction of the move, priced 0.20 percent through the exchange's reference, so
+  it fills at once or not at all. Otherwise it does nothing. It holds at most 10 lots, sends at most
+  16 orders a day and stops for the day if it loses 25 USDT.
+- **Mean reverter** bets on swings. It rests one small bid and one small ask 0.50 percent either side
+  of the reference, about four times wider than the market maker, so it trades only when the price
+  swings hard. When it holds BTC it moves its sell quote closer, and when it is short its buy quote, so
+  it drifts back to zero. It holds at most 6 lots, trades at most 24 lots a day and stops for the day
+  if it loses 25 USDT.
+
+**Size.** At 49,400 USDT a BTC, the most they can trade is 237 USDT (Momentum) plus 119 USDT (Mean
+reverter) a day; the maker trades about 6,050 USDT a day. Spec 3 section 3 has the arithmetic.
+
+## Install an agent (momentum or reverter)
+
+Do these as the user that runs the maker. Nothing here touches `~/fbx-ccxt`, `~/fbx-ccxt-source` or
+`~/.config/fbx-maker`. The account and its trade key come first (section "Label it as the operator's").
+
+```sh
+mkdir -p -m 700 ~/fbx-<name> ~/.config/fbx-<name> ~/.local/state/fbx-<name> ~/.config/systemd/user
+git clone --branch main --single-branch <repository-url> ~/fbx-<name>-source
+FBX_SERVICE=fbx-<name>.service python3 -I ~/fbx-<name>-source/deploy/maker-update.py ~/fbx-<name>-source ~/fbx-<name>
+cd ~/fbx-<name>/current
+python3 -m fbx_ccxt.keyfile ~/.config/fbx-<name>/key.json
+sed "s#/home/fbxmaker#$HOME#" deploy/<name>.example.toml > ~/.config/fbx-<name>/<name>.toml
+cp deploy/fbx-<name>.service deploy/fbx-<name>-update.service deploy/fbx-<name>-update.timer ~/.config/systemd/user/
+python3 -m fbx_ccxt.house <name> --config ~/.config/fbx-<name>/<name>.toml --dry-run --seconds 300
+systemctl --user daemon-reload
+systemctl --user enable --now fbx-<name>.service fbx-<name>-update.timer
+```
+
+- The dry run reads public prices only, needs no key, and prints each order it would send as a
+  `would_place` line. Momentum prints nothing for its first 10 minutes while it gathers prices.
+- The settings are in `deploy/<name>.example.toml`; the bot refuses a setting outside its caps (exit 2).
+  Each agent has its own `seed`; keep them different so they do not act in the same batch.
+- **Stop**: `systemctl --user stop fbx-<name>`, or `touch ~/.local/state/fbx-<name>/STOP`. Both cancel
+  all and exit 0. By hand: `cd ~/fbx-<name>/current && python3 -m fbx_ccxt.house <name> --config ~/.config/fbx-<name>/<name>.toml --sweep`.
+- **Status**: `python3 -m fbx_ccxt.house <name> --config ~/.config/fbx-<name>/<name>.toml --status` prints
+  `active` or `stopped since <UTC time>` (loss limit passed; trading again at the next UTC day); exit 0, 11, 12
+  for no state today.
+- **Restarts**: exit 3 (five errors in a row) restarts after 60 s, rising to 15 minutes, at most 30 starts a
+  day. Exit 2 (a bad setting) never restarts.
+- **Each day**: `journalctl --user -u fbx-<name> --since today -o cat | grep -E '"event": "(placed|skip|loss_stop|error|stopping)"'`
+  and `cat ~/.local/state/fbx-<name>/day.json`. The days' orders, traded lots and start of day are there.
+
+## Label it as the operator's
+
+The league and leaderboard show an account as the operator's (`operator: true`, listed apart, never
+ranked) when its row in the exchange's identity database, table `leaderboard_profile`, has
+`operator = true` (fbx-exchange `specs/001zzj-leaderboard.md`). There is no API for it; the exchange
+ignores the mark on a guest account, so each agent needs a normal account (verified email,
+authenticator). The operator does, once per agent:
+
+1. Sign up a normal account on the page and make a `trade` key (API keys). Store it with the
+   `python3 -m fbx_ccxt.keyfile` prompt above.
+2. Name it. Sign `POST /v1/account/agent` with that key and a name such as `house-momentum` or
+   `house-reverter`.
+3. Set `UPDATE leaderboard_profile SET operator = true WHERE account = '<account id>'` in the
+   identity database.
+4. Check `GET /v1/leaderboard?period=week`: the agent is in `operator`, not `ranked`.
+
+The weekly challenge takes the operator account with the lowest account id as "the bot". Compare the
+three account ids first so the maker stays that account.

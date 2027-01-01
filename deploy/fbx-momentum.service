@@ -1,0 +1,31 @@
+[Unit]
+Description=FBX house agent Momentum (operator's, test money only)
+Documentation=file:%h/fbx-momentum/current/deploy/README.md
+After=network-online.target time-sync.target
+StartLimitIntervalSec=86400
+StartLimitBurst=30
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=120
+WorkingDirectory=%h/fbx-momentum
+RuntimeDirectory=fbx-momentum
+ExecStartPre=/usr/bin/install -m 600 %h/.config/fbx-momentum/momentum.toml %t/fbx-momentum/running.toml
+ExecStartPre=:/bin/sh -ec 'ln -sfn "$(readlink -e "$1")" "$2"' sh %h/fbx-momentum/current %t/fbx-momentum/checkout
+ExecStart=/usr/bin/env --chdir=%t/fbx-momentum/checkout /usr/bin/python3 -B -E -s -m fbx_ccxt.house momentum --config %t/fbx-momentum/running.toml
+ExecStopPost=/usr/bin/env --chdir=%t/fbx-momentum/checkout /usr/bin/python3 -B -E -s -m fbx_ccxt.house momentum --config %t/fbx-momentum/running.toml --sweep
+Restart=on-failure
+RestartSec=60
+RestartSteps=5
+RestartMaxDelaySec=900
+RestartPreventExitStatus=2
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStartSec=60
+TimeoutStopSec=120
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
