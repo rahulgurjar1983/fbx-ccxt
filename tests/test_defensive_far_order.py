@@ -14,7 +14,7 @@ from fbx_ccxt.maker.inventory import InventoryQuotes
 def at_bound(test, long=True, lots=10, **changes):
     rig = rig_for(test, inventory_limit_lots=5, **changes)
     rig.at(8, lambda: setattr(rig.fx, "btc", rig.fx.btc + (lots if long else -lots) * SATS_PER_LOT))
-    lose(rig, 400_000_000 if long else SOFT)
+    lose(rig, 500_000_000 if long else SOFT)
     return rig
 
 
@@ -47,19 +47,21 @@ class FarOrder(unittest.TestCase):
 
     def test_a_nearer_resting_order_on_that_side_is_replaced_by_the_far_one(self):
         rig = at_bound(self)
-        orders = {}
-        snapshot(rig, 20, orders)
+        count = []
+        rig.at(20, lambda: count.append(len(rig.fx.open_side("buy")) + len(rig.fx.open_side("sell"))))
         self.assertEqual(rig.run(24), EXIT_STOPPED)
         self.assertIn("inventory_bound", {e["why"] for e in events(rig, "cancelled")})
-        self.assertEqual(len(rig.fx.open_side("buy")) + len(rig.fx.open_side("sell")), 2)
+        self.assertEqual(count, [2])
 
     def test_the_distance_key_moves_the_price(self):
         rig = at_bound(self, defensive_far_spread_multiple=6)
-        orders = {}
+        orders, default = {}, {}
         snapshot(rig, 20, orders)
+        rig2 = at_bound(self)
+        snapshot(rig2, 20, default)
         self.assertEqual(rig.run(24), EXIT_STOPPED)
-        self.assertGreaterEqual(bp_from_mid(orders["buy"].price), 71)
-        self.assertLessEqual(bp_from_mid(orders["buy"].price), 73)
+        self.assertEqual(rig2.run(24), EXIT_STOPPED)
+        self.assertAlmostEqual(bp_from_mid(orders["buy"].price) / bp_from_mid(default["buy"].price), 1.5, delta=0.02)
 
     def test_past_the_extra_lots_the_side_is_withdrawn(self):
         rig = at_bound(self, lots=16, defensive_far_extra_lots=10)

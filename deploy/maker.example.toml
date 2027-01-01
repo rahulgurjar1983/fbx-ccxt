@@ -16,6 +16,8 @@ loss_limit_usdt = 300
 hard_loss_multiple = 3
 defensive_lots = 1
 defensive_spread_multiple = 2
+defensive_far_spread_multiple = 4
+defensive_far_extra_lots = 10
 
 outside_url = "https://api.exchange.coinbase.com/products/BTC-USDT/book?level=1"
 outside_max_age_ms = 5000

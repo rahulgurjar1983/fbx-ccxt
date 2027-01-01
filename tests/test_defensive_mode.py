@@ -98,7 +98,9 @@ class DefensiveQuotes(unittest.TestCase):
         seen = {}
         rig.at(38, lambda: seen.update(held=rig.fx.btc + rig.fx.reserved_btc() - 10_000_000, buys=len(rig.fx.open_side("buy")), sells=len(rig.fx.open_side("sell"))))
         self.assertEqual(rig.run(40), EXIT_STOPPED)
-        self.assertEqual(seen, {"held": 3 * SATS_PER_LOT, "buys": 0, "sells": 1})
+        self.assertGreater(seen["held"], 3 * SATS_PER_LOT)
+        self.assertLessEqual(seen["held"], 13 * SATS_PER_LOT)
+        self.assertEqual((seen["buys"], seen["sells"]), (1, 1))
 
 
 class HardStop(unittest.TestCase):

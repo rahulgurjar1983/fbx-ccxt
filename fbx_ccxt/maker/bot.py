@@ -733,9 +733,12 @@ class Maker:
         if status in ("exhausted", "exchange_hold", "paced"):
             return
         defensive = self.defensive()
+        far = set()
         if defensive:
             reservation = mid
-            wanted = self.inventory.defensive_targets(variance, mid, band, btc, usdt, btc - self.day["btc_sats"])
+            held = btc - self.day["btc_sats"]
+            wanted = self.inventory.defensive_targets(variance, mid, band, btc, usdt, held)
+            far = self.inventory.far_sides(held)
         else:
             reservation, wanted = self.inventory.targets(variance, mid, band, btc, usdt, status == "minimum_quotes")
         bid = wanted.get("buy")
@@ -759,7 +762,9 @@ class Maker:
                     continue
                 distance = abs(q.price - mid)
                 reason = None
-                if too_near(side, o.price, mid, 3) and too_near(side, o.price, q.price, 0):
+                if defensive and side in far and (o.price > q.price if side == "buy" else o.price < q.price):
+                    reason = "inventory_bound"
+                elif too_near(side, o.price, mid, 3) and too_near(side, o.price, q.price, 0):
                     reason = "near"
                 elif abs(o.price - mid) > max(3 * distance, mid * 36 // 10_000):
                     reason = "far"

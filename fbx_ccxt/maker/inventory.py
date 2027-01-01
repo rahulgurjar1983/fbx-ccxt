@@ -87,6 +87,9 @@ class InventoryQuotes:
         for side in SIDES:
             adding = held_sats if side == "buy" else -held_sats
             if adding >= bound:
+                far = self.far_quote(side, mid, normal, band, btc, usdt, adding - bound, buy_edge, sell_edge)
+                if far is not None:
+                    quotes[side] = far
                 continue
             extra = mid * cfg.spread_floor_bp * max(0, adding) // (bound * BP)
             if side == "buy":
@@ -102,6 +105,24 @@ class InventoryQuotes:
             if held:
                 quotes[side] = Quote(side, price, min(cfg.defensive_lots, held))
         return quotes
+
+    def far_quote(self, side, mid, normal, band, btc, usdt, past, buy_edge, sell_edge):
+        cfg = self.cfg
+        if past >= cfg.defensive_far_extra_lots * SATS_PER_LOT:
+            return None
+        buy_max, sell_min = band
+        half = mid * normal * cfg.defensive_far_spread_multiple
+        if side == "buy":
+            price = min(usdt - FEE_MICROS, max(buy_edge, min(math.floor(mid - half), mid - 1, buy_max)))
+            held = usdt // (price + FEE_MICROS) if price >= buy_edge else 0
+        else:
+            price = min(sell_edge, max(math.ceil(mid + half), mid + 1, sell_min))
+            held = btc // SATS_PER_LOT
+        return Quote(side, price, 1) if held else None
+
+    def far_sides(self, held_sats):
+        bound = self.cfg.inventory_limit_lots * SATS_PER_LOT
+        return {side for side in SIDES if (held_sats if side == "buy" else -held_sats) >= bound}
 
     def targets(self, variance, mid, band, btc, usdt, minimum):
         gamma = self.cfg.risk_gamma

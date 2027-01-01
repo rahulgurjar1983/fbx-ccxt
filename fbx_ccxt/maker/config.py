@@ -46,6 +46,8 @@ class Config:
     hard_loss_multiple: int = 3
     defensive_lots: int = 1
     defensive_spread_multiple: int = 2
+    defensive_far_spread_multiple: int = 4
+    defensive_far_extra_lots: int = 10
     timer_ms: int = 30_000
     rearm_every_ms: int = 10_000
     rearm_margin_ms: int = 10_000
@@ -145,6 +147,8 @@ def validate(c):
         (1 <= c.refill_pct <= 100, "refill_pct must be 1 to 100"),
         (c.inventory_limit_lots >= 1, "inventory_limit_lots must be at least 1"),
         (1 <= c.hard_loss_multiple <= 20, "hard_loss_multiple must be 1 to 20: the hard stop is never removed or set under the soft limit"),
+        (c.defensive_spread_multiple <= c.defensive_far_spread_multiple <= 20 and 0 <= c.defensive_far_extra_lots <= 50,
+         "defensive_far_spread_multiple must be defensive_spread_multiple to 20 and defensive_far_extra_lots 0 to 50"),
         (1 <= c.defensive_lots <= 6 and 1 <= c.defensive_spread_multiple <= 10, "defensive_lots must be 1 to 6 and defensive_spread_multiple 1 to 10"),
         (c.dead_man in DEAD_MEN, f"dead_man must be one of {DEAD_MEN}"),
         (c.dead_man != "host" or bool(c.dead_man_exception.strip()), "dead_man = host needs dead_man_exception: who accepted running without the exchange's timer, and when"),
