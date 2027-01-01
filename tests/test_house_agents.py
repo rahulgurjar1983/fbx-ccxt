@@ -1,8 +1,11 @@
 import contextlib
 import io
+import json
 import os
+from pathlib import Path
 import re
 import unittest
+from unittest.mock import patch
 
 from fakes import MID
 from house_fakes import Rig
@@ -273,6 +276,72 @@ class Settings(unittest.TestCase):
             f.write('nonsense = 1\n')
         with self.assertRaises(momentum.ConfigError):
             momentum.load(path)
+
+
+class PublicNames(unittest.TestCase):
+    def start(self, rig, kind, public_name=None):
+        cfg = rig.cfg
+        stop_file = Path(cfg.stop_file)
+        stop_file.unlink(missing_ok=True)
+        rig.at(90, stop_file.touch)
+        path = Path(rig.dir.name, "house.toml")
+        values = {"base_url": cfg.base_url, "environment": cfg.environment, "key_file": cfg.key_file,
+                  "state_file": cfg.state_file, "stop_file": cfg.stop_file, "seed": cfg.seed}
+        if public_name is not None:
+            values["public_name"] = public_name
+        path.write_text("".join(f"{key} = {json.dumps(value)}\n" for key, value in values.items()))
+        out = io.StringIO()
+        with (patch("fbx_ccxt.house.__main__.UrllibTransport", return_value=rig.fx),
+              patch("fbx_ccxt.house.__main__.signal.signal"),
+              patch.dict(os.environ, {"NOTIFY_SOCKET": ""}), contextlib.redirect_stdout(out)):
+            code = main([kind, "--config", str(path)], rig.clock)
+        self.assertEqual(code, 0, out.getvalue())
+        return [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def leaderboard_requests(self, rig):
+        return [(r["method"], r["body"]) for r in rig.fx.paths(path="/v1/leaderboard/me")]
+
+    def test_each_strategy_sets_both_public_names_by_default(self):
+        for kind in ("momentum", "reverter"):
+            with self.subTest(kind=kind):
+                rig = Rig(self, kind)
+                self.start(rig, kind)
+                name = f"house-{kind}"
+                self.assertEqual(self.leaderboard_requests(rig), [("GET", None), ("POST", {"name": name})])
+                self.assertEqual(rig.fx.leaderboard_name, name)
+                self.assertEqual(rig.fx.agent_profile["name"], name)
+                self.assertEqual(rig.fx.agent_profile["model"], "rule-based, operator's house agent")
+
+    def test_a_configured_name_updates_both_profiles_without_rewriting_the_matching_board_name(self):
+        rig = Rig(self, "reverter")
+        rig.fx.leaderboard_hidden = True
+        name = "quiet-reverter"
+        self.start(rig, "reverter", name)
+        profile = rig.fx.agent_profile
+        self.assertEqual(profile["name"], name)
+        self.start(rig, "reverter", name)
+        self.assertEqual(self.leaderboard_requests(rig), [("GET", None), ("POST", {"name": name}), ("GET", None)])
+        self.assertEqual(rig.fx.agent_profile, profile)
+        self.assertTrue(rig.fx.leaderboard_hidden)
+
+    def test_a_refusal_logs_once_and_leaves_the_other_profile_and_trading_available(self):
+        for method, path in (("GET", "/v1/leaderboard/me"), ("POST", "/v1/leaderboard/me"), ("POST", "/v1/account/agent")):
+            with self.subTest(method=method, path=path):
+                rig = Rig(self, "reverter")
+                code = "unavailable" if method == "GET" else "name_taken"
+                rig.fx.force(method, path, 503 if method == "GET" else 409, {"code": code})
+                lines = self.start(rig, "reverter")
+                refusals = [line for line in lines if code in line.get("why", "")]
+                self.assertEqual(len(refusals), 1, lines)
+                self.assertTrue(rig.places())
+                if path == "/v1/account/agent":
+                    self.assertEqual(rig.fx.leaderboard_name, "house-reverter")
+                    self.assertIsNone(rig.fx.agent_profile)
+                else:
+                    self.assertEqual(rig.fx.agent_profile["name"], "house-reverter")
+                    self.assertEqual(rig.fx.leaderboard_name, "trader-test")
+                if method == "GET":
+                    self.assertEqual(self.leaderboard_requests(rig), [("GET", None)])
 
 
 class Status(unittest.TestCase):
