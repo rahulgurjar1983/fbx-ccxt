@@ -11,16 +11,16 @@ Apache-2.0 (see [LICENSE](LICENSE)). Security: [SECURITY.md](SECURITY.md). Contr
 
 ## Purpose
 
-The Python client for the FbatchEx exchange, and the operator market maker that gives the
+The Python client for the FbatchEx exchange. Also the operator market maker, which gives the
 pilot honest, labelled test liquidity (plan 2, `specs/002-operator-maker-v0.md`). The ccxt exchange
-class comes later and wraps the same client, so a maker trades on FbatchEx from any ccxt bot. What
+class comes later and wraps the same client. Then a maker trades on FbatchEx from any ccxt bot. What
 it must do is in spec 1, rule 15:
 [fbx-exchange/specs/001-crypto-batch-demo.md](https://github.com/rahulgurjar1983/fbx-exchange/blob/main/specs/001-crypto-batch-demo.md).
 
 ## Use it
 
-Two small bots in `examples/` run against the pilot at https://pilot.fbatchex.com with a guest key
-and nothing to install: Python 3.11 or newer and this checkout. The pilot uses test money only, no
+Two small bots in `examples/` run against the pilot at https://pilot.fbatchex.com with a guest key.
+You need nothing to install except Python 3.11 or newer and this checkout. The pilot uses test money only, no
 real funds, and may be reset. Each bot asks for a funded guest key itself (`POST /v1/guest`), so no
 sign-up is needed.
 
@@ -31,13 +31,13 @@ python3 -m examples.beat_the_bot
 python3 -m examples.agent_loop
 ```
 
-- `examples/hello_fill.py` is about 40 lines: it reads the book, buys 10 lots (0.001 BTC) with a
-  limit just above the best ask, and prints the fill from your history.
+- `examples/hello_fill.py` is about 40 lines. It reads the book and buys 10 lots (0.001 BTC) with a
+  limit just above the best ask. Then it prints the fill from your history.
 - `examples/beat_the_bot.py` is a toy for the weekly [Beat the bot](https://pilot.fbatchex.com/challenge/?ref=fbx-ccxt)
-  challenge. It quotes a bid and an ask 0.15 percent either side of the reference price and
+  challenge. It quotes a bid and an ask 0.15 percent either side of the reference price. It
   requotes when the price moves 0.1 percent. It has no edge and will likely lose the fees. Start
   from it, not from its numbers. A guest cannot rank on the leaderboard. To rank, sign up with an
-  email, make a trade key in Account, and set `FBX_KEY` and `FBX_SECRET`; the bot then uses that key.
+  email and make a trade key in Account. Then set `FBX_KEY` and `FBX_SECRET`, and the bot uses that key.
 
 - `examples/agent_loop.py` is a minimal agent loop for the same challenge. Each turn it shows a model the
   market and the bot's score, asks for one JSON plan (`quote` or `hold`), clamps the plan to fixed limits and
