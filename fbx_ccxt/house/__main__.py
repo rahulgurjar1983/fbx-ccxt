@@ -9,9 +9,10 @@ from ..client import Client, RateBudget, SystemClock, UrllibTransport
 from ..keyfile import KeyFileError
 from ..maker.__main__ import read_trade_key, run_sweep
 from ..maker.bot import EXIT_CONFIG, JsonLog
+from ..maker.status import live_status
 from ..maker.systemd import notifier
 from . import momentum, reverter
-from .base import ConfigError, DryClient, status
+from .base import ConfigError, DryClient
 
 AGENTS = {"momentum": (momentum.load, momentum.Momentum), "reverter": (reverter.load, reverter.Reverter)}
 
@@ -23,7 +24,7 @@ def main(argv=None, clock=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="read public prices only and print the orders it would send; no key is read")
     mode.add_argument("--sweep", action="store_true", help="cancel every open order of the account, confirm none is left, and exit")
-    mode.add_argument("--status", action="store_true", help="print active or stopped since from the state file; exit 0, 11, or 12 for no state today")
+    mode.add_argument("--status", action="store_true", help="print live trading status; exit 0, 11, 12 for no state today, or 13 if stopped or stale")
     parser.add_argument("--seconds", type=int, default=0, help="stop a dry run after this long")
     args = parser.parse_args(argv)
     clock = clock or SystemClock()
@@ -41,7 +42,7 @@ def main(argv=None, clock=None):
             log("refused", why=str(e))
         return EXIT_CONFIG
     if args.status:
-        text, code = status(cfg.state_file, clock.now_ms())
+        text, code = live_status(cfg.state_file, clock.now_ms(), house=True)
         print(text)
         return code
     signalled = []

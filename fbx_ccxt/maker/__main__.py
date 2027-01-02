@@ -9,7 +9,7 @@ from ..client import Client, RateBudget, SystemClock, UrllibTransport
 from ..keyfile import KeyFileError, read_key
 from .bot import EXIT_CONFIG, JsonLog, Maker
 from .config import ConfigError, load, sweep_settings
-from .status import status
+from .status import live_status
 from .outside import CoinbaseBook, CrossChecked, KrakenTicker
 from .paper import PaperExchange
 from .sweep import sweep
@@ -51,7 +51,7 @@ def run_status(path, clock):
     except ConfigError as e:
         print(f"refused: {e}")
         return EXIT_CONFIG
-    text, code = status(cfg.state_file, clock.now_ms())
+    text, code = live_status(cfg.state_file, clock.now_ms())
     print(text)
     return code
 
@@ -62,7 +62,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="quote on paper from live public prices; no key is read and no order is sent")
     mode.add_argument("--sweep", action="store_true", help="cancel every open order of the account, confirm none is left, and exit")
-    mode.add_argument("--status", action="store_true", help="print quoting normally, defensive since or stopped since from the state file; exit 0, 10, 11, or 12 for no state today")
+    mode.add_argument("--status", action="store_true", help="print live quoting status; exit 0, 10, 11, 12 for no state today, or 13 if stopped or stale")
     parser.add_argument("--seconds", type=int, default=0, help="stop a dry run after this long")
     args = parser.parse_args(argv)
     clock = SystemClock()

@@ -16,9 +16,9 @@ ExecStartPre=:/bin/sh -ec 'ln -sfn "$(readlink -e "$1")" "$2"' sh %h/fbx-ccxt/cu
 ExecStart=/usr/bin/env --chdir=%t/fbx-maker/checkout /usr/bin/python3 -B -E -s -m fbx_ccxt.maker --config %t/fbx-maker/running.toml
 ExecStopPost=/usr/bin/env --chdir=%t/fbx-maker/checkout /usr/bin/python3 -B -E -s -m fbx_ccxt.maker --config %t/fbx-maker/running.toml --sweep
 Restart=on-failure
-RestartSec=60
+RestartSec=15
 RestartSteps=5
-RestartMaxDelaySec=900
+RestartMaxDelaySec=60
 RestartPreventExitStatus=2
 KillMode=mixed
 KillSignal=SIGTERM

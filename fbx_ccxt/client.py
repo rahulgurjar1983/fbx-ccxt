@@ -5,10 +5,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 
 from .signing import Nonces, sign
 
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+TIMESTAMP_RETRIES = 2
+TIMESTAMP_WINDOW_S = 5
 
 
 class TransportError(Exception):
@@ -24,6 +27,17 @@ class Refusal(Exception):
         self.outcome = outcome
         self.retry_after = retry_after
         self.body = body if isinstance(body, dict) else {}
+
+
+class TimestampError(Refusal):
+    def __init__(self, refusal, skew_s):
+        self.skew_s = skew_s
+        self.clock_skew = skew_s is not None and abs(skew_s) > TIMESTAMP_WINDOW_S
+        message = "exchange Date unavailable" if skew_s is None else f"clock skew of {skew_s} s"
+        super().__init__(refusal.status, refusal.code, message, refusal.outcome, refusal.retry_after, refusal.body)
+
+    def report(self, log):
+        log("timestamp_refused", skew_s=self.skew_s, message=self.message)
 
 
 @dataclass(frozen=True)
@@ -134,11 +148,17 @@ class Client:
         headers = {"Accept": "application/json"}
         if raw:
             headers["Content-Type"] = "application/json"
-        if signed:
-            if self.generation is None:
-                self.markets()
+        if not signed:
+            return self.request(method, target, raw, headers)
+        if self.generation is None:
+            self.markets()
+        timestamp = None
+        for attempt in range(TIMESTAMP_RETRIES + 1):
             self.budget.take()
             now_us = self.clock.now_us()
+            if now_us // 1000 == timestamp:
+                self.clock.sleep(0.001)
+                now_us = self.clock.now_us()
             nonce = self.nonces.next(now_us)
             timestamp = now_us // 1000
             headers.update({
@@ -148,6 +168,33 @@ class Client:
                 "FBX-Nonce": str(nonce),
                 "FBX-Signature": sign(self.key.secret, self.generation, timestamp, nonce, method, target, raw),
             })
+            try:
+                return self.request(method, target, raw, headers)
+            except Refusal as e:
+                if (e.status, e.code) != (401, "timestamp"):
+                    raise
+                if attempt == TIMESTAMP_RETRIES:
+                    raise TimestampError(e, self.exchange_skew_s()) from e
+
+    def exchange_skew_s(self):
+        before = self.clock.now_ms()
+        try:
+            status, headers, _ = self.transport.send("GET", self.base + "/v1/markets", b"", {"Accept": "application/json"})
+        except TransportError:
+            return None
+        after = self.clock.now_ms()
+        date = next((v for k, v in headers.items() if k.lower() == "date"), None)
+        if not 200 <= status < 300 or not date:
+            return None
+        try:
+            exchange_time = parsedate_to_datetime(date)
+            if exchange_time.tzinfo is not None:
+                return int(exchange_time.timestamp()) - (before + after) // 2000
+        except (ValueError, OverflowError):
+            return None
+        return None
+
+    def request(self, method, target, raw, headers):
         status, answer_headers, data = self.transport.send(method, self.base + target, raw, headers)
         try:
             value = json.loads(data) if data else None

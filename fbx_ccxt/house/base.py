@@ -5,15 +5,15 @@ import random
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from ..client import Balance, Refusal, TransportError, check_base
-from ..maker.bot import EXIT_FAULT, EXIT_STOPPED
+from ..client import Balance, Refusal, TimestampError, TransportError, check_base
+from ..maker.bot import EXIT_CLOCK_SKEW, EXIT_FAULT, EXIT_STOPPED, start_with_timestamp_retry, tolerate_timestamp
 from ..maker.config import ENVIRONMENTS, ConfigError, read_toml
 from ..maker.quotes import BP, FEE_MICROS, SATS_PER_LOT, decimal_ticks, equity_micro
+from ..maker.status import activity
 from ..maker.sweep import sweep
 
 MINUTE_MS = 60_000
 SWEEP_MS = 30_000
-NORMAL, STOPPED, NO_STATE = 0, 11, 12
 
 
 @dataclass(frozen=True)
@@ -123,20 +123,6 @@ def utc_day(ms):
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).date().isoformat()
 
 
-def status(state_file, now_ms):
-    try:
-        with open(state_file, encoding="utf-8") as f:
-            state = json.load(f)
-    except (OSError, ValueError):
-        return "no state for today", NO_STATE
-    if not isinstance(state, dict) or state.get("day") != utc_day(now_ms):
-        return "no state for today", NO_STATE
-    if state.get("stopped_since_ms"):
-        since = datetime.fromtimestamp(state["stopped_since_ms"] / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        return f"stopped since {since} (loss limit passed; trading again at the next UTC day)", STOPPED
-    return "active", NORMAL
-
-
 def parse_market(answer):
     def ticks(value):
         try:
@@ -193,11 +179,21 @@ class Agent:
         return self.stop_requested() or os.path.exists(self.cfg.stop_file)
 
     def run(self):
+        if self.stopping():
+            self.log("stopped", exit=EXIT_STOPPED, reason="stop requested before start; nothing placed")
+            return EXIT_STOPPED
         try:
+            with activity(self.cfg.state_file, self.clock, every_ms=0) as publish:
+                return self.run_active(publish)
+        except OSError as e:
+            self.log("stopped", exit=EXIT_FAULT, reason="could not hold the status lock", error=str(e))
+            return EXIT_FAULT
+
+    def run_active(self, publish):
+        try:
+            start_with_timestamp_retry(self)
             if self.stopping():
-                self.log("stopped", exit=EXIT_STOPPED, reason="stop requested before start; nothing placed")
-                return EXIT_STOPPED
-            self.start()
+                raise Stop(EXIT_STOPPED, "stop requested")
             self.ready()
             next_ms = self.schedule()
             while True:
@@ -205,12 +201,16 @@ class Agent:
                     raise Stop(EXIT_STOPPED, "stop requested")
                 now = self.clock.now_ms()
                 if now >= next_ms:
-                    self.guarded()
+                    with tolerate_timestamp(self.log):
+                        if self.guarded():
+                            publish()
                     next_ms = self.schedule()
                 self.beat()
                 self.clock.sleep(max(0.02, min(1.0, (next_ms - self.clock.now_ms()) / 1000)))
         except Stop as s:
             return self.shutdown(s)
+        except TimestampError as e:
+            return self.shutdown(Stop(EXIT_CLOCK_SKEW, e.message))
         except Exception as e:
             return self.shutdown(Stop(EXIT_FAULT, "unexpected error", error=f"{type(e).__name__}: {e}"))
 
@@ -224,9 +224,10 @@ class Agent:
         self.client.markets()
         self.log("started", agent=self.name, seed=self.cfg.seed, dry_run=self.dry)
         if not self.dry:
-            if sweep(self.client, self.clock, self.log, SWEEP_MS) != 0:
+            if sweep(self.client, self.clock, self.log, SWEEP_MS, starting=True) != 0:
                 raise Stop(EXIT_FAULT, "leftover orders did not go")
-            self.set_public_names()
+            with tolerate_timestamp(self.log):
+                self.set_public_names()
 
     def set_public_names(self):
         name = self.cfg.public_name
@@ -237,12 +238,16 @@ class Agent:
                 raise Refusal(200, "answer", "leaderboard has no name")
             if current["name"] != name:
                 self.client.call("POST", leaderboard, {"name": name})
+        except TimestampError:
+            raise
         except (Refusal, TransportError) as e:
             self.log("public_name_failed", path=leaderboard, why=str(e))
 
         alias = "/v1/account/agent"
         try:
             self.client.call("POST", alias, {"name": name, "model": "rule-based, operator's house agent"})
+        except TimestampError:
+            raise
         except (Refusal, TransportError) as e:
             self.log("public_name_failed", path=alias, why=str(e))
 
@@ -250,6 +255,8 @@ class Agent:
         self.log("stopping", reason=stop.why, exit=stop.code, **stop.fields)
         swept = 0 if self.dry else sweep(self.client, self.clock, self.log, SWEEP_MS)
         code = stop.code if swept == 0 else EXIT_FAULT
+        if EXIT_CLOCK_SKEW in (stop.code, swept):
+            code = EXIT_CLOCK_SKEW
         self.log("stopped", exit=code)
         return code
 
@@ -257,6 +264,9 @@ class Agent:
         try:
             self.tick()
             self.errors = 0
+            return True
+        except TimestampError:
+            raise
         except (Refusal, TransportError) as e:
             self.errors += 1
             self.log("error", why=str(e), count=self.errors)
