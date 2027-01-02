@@ -356,13 +356,17 @@ class Status(unittest.TestCase):
 
     def test_status_says_no_state_then_active_then_stopped(self):
         rig = Rig(self, "momentum")
-        self.assertEqual(self.status(rig, "momentum")[0], 12)
+        statuses = []
+        rig.at(1, lambda: statuses.append(self.status(rig, "momentum")))
+        rig.at(75, lambda: statuses.append(self.status(rig, "momentum")))
         rig.run(90)
-        self.assertEqual(self.status(rig, "momentum"), (0, "active\n"))
+        self.assertEqual(statuses, [(12, "no state for today\n"), (0, "active\n")])
+        self.assertEqual(self.status(rig, "momentum"), (13, "stopped\n"))
         rig = Rig(self, "reverter")
         rig.at(65, lambda: setattr(rig.fx, "usdt", rig.fx.usdt - 26_000_000))
+        rig.at(180, lambda: statuses.append(self.status(rig, "reverter")))
         rig.run(200)
-        code, text = self.status(rig, "reverter")
+        code, text = statuses[-1]
         self.assertEqual(code, 11)
         self.assertRegex(text, r"^stopped since 2027-\d\d-\d\d \d\d:\d\d:\d\d UTC")
 
