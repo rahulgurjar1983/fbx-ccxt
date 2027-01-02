@@ -98,14 +98,19 @@ cd ~/fbx-ccxt/current && python3 -m fbx_ccxt.maker --config ~/.config/fbx-maker/
 - `stop` cancels all, waits until none is open and exits 0. The `STOP` file does the same within
   seconds and keeps the bot from quoting until you delete it.
 - `--sweep` cancels all by hand and confirms it. It works while the bot is down.
-- **Restarts**: exit 3 restarts after 60 s, rising to 15 minutes, at most 30 starts a day. Exit 4
-  (the hard loss limit) restarts once after 60 s; the new process places no order until the next UTC
-  day, then quotes again by itself. Exits 0 and 2 never restart. After that, read the log,
-  `systemctl --user reset-failed fbx-maker`, and start it by hand. A changed unit file needs the
-  one-time unit copy and `systemctl --user daemon-reload`.
+- **Restarts.** Failure restarts after cleanup start at 15 s and back off to 60 s. The unit allows
+  at most 30 starts per day. Exit 4 restarts into the hard loss hold until the next UTC day.
+  Exits 0 and 2 stay stopped. If the start limit is hit, read the log, run
+  `systemctl --user reset-failed fbx-maker`, and start it by hand. Install updated unit files with
+  the one-time unit copy and `systemctl --user daemon-reload`.
+- **Clock.** A signed request refused with 401 `timestamp` gets two freshly signed retries. After
+  three refusals the log includes the skew in seconds from the exchange's public Date header.
+  Skew outside ±5 s stops the bot with exit 5 and `clock skew of N s`.
 - **Status**: `python3 -m fbx_ccxt.maker --config ~/.config/fbx-maker/maker.toml --status` prints
   `quoting normally`, `defensive since <UTC time>` or `stopped since <UTC time>`; exit 0, 10, 11, and 12
-  for no state today. The log line `mode` marks every change.
+  for no state today. It prints `stopped` when the bot is down or `stale since <UTC time>` when the
+  live bot last published status over 120 s ago. Both exit 13. The bot holds a lock on the
+  `day.json.status` file next to its day ledger. The log line `mode` marks every mode change.
 
 ## Each day
 
@@ -182,9 +187,9 @@ steps above once to activate the fix.
   all and exit 0. By hand: `cd ~/fbx-<name>/current && python3 -m fbx_ccxt.house <name> --config ~/.config/fbx-<name>/<name>.toml --sweep`.
 - **Status**: `python3 -m fbx_ccxt.house <name> --config ~/.config/fbx-<name>/<name>.toml --status` prints
   `active` or `stopped since <UTC time>` (loss limit passed; trading again at the next UTC day); exit 0, 11, 12
-  for no state today.
-- **Restarts**: exit 3 (five errors in a row) restarts after 60 s, rising to 15 minutes, at most 30 starts a
-  day. Exit 2 (a bad setting) never restarts.
+  for no state today. As with the maker, a stopped process or status older than 120 s exits 13.
+- **Restarts.** Both agents share the maker's timestamp retries, clock-skew exit 5 and 15–60 s
+  stepped restart delay after cleanup. The limit is 30 starts per day. Exit 2 stays stopped.
 - **Each day**: `journalctl --user -u fbx-<name> --since today -o cat | grep -E '"event": "(placed|skip|loss_stop|error|public_name_failed|stopping)"'`
   and `cat ~/.local/state/fbx-<name>/day.json`. The days' orders, traded lots and start of day are there.
 

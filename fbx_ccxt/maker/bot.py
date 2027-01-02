@@ -1,18 +1,21 @@
 import dataclasses
 import json
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from ..client import Refusal, TransportError
+from ..client import Refusal, TimestampError, TransportError
 from .inventory import InventoryQuotes
 from .quotes import (FEE_MICROS, SATS_PER_LOT, apart, buy_room_lots, crosses, decimal_text, decimal_ticks, equity_micro, quotes_for,
                      sell_room_lots, size_text, skew_bp, too_far, too_near)
+from .status import activity
 
 EXIT_STOPPED = 0
 EXIT_CONFIG = 2
 EXIT_FAULT = 3
 EXIT_LIMIT = 4
+EXIT_CLOCK_SKEW = 5
 SIDES = ("buy", "sell")
 MICRO = 1_000_000
 GONE = {"unknown_order", "already_filled", "already_cancelled", "already_expired"}
@@ -36,6 +39,25 @@ class Stop(Exception):
         self.exit_code = exit_code
         self.reason = reason
         self.fields = fields
+
+
+@contextmanager
+def tolerate_timestamp(log):
+    try:
+        yield
+    except TimestampError as e:
+        e.report(log)
+        if e.clock_skew:
+            raise
+
+
+def start_with_timestamp_retry(bot):
+    while not bot.stopping():
+        with tolerate_timestamp(bot.log):
+            bot.start()
+            return
+        bot.beat()
+        bot.clock.sleep(1)
 
 
 class JsonLog:
@@ -100,27 +122,39 @@ class Maker:
         self.unknown_place = None
 
     def run(self):
+        if self.stopping():
+            self.log("stopped", exit=EXIT_STOPPED, reason="stop requested before start; nothing placed")
+            return EXIT_STOPPED
         try:
-            if self.stopping():
-                self.log("stopped", exit=EXIT_STOPPED, reason="stop requested before start; nothing placed")
-                return EXIT_STOPPED
+            with activity(self.cfg.state_file, self.clock) as publish:
+                return self.run_active(publish)
+        except OSError as e:
+            self.log("stopped", exit=EXIT_FAULT, reason="could not hold the status lock", error=str(e))
+            return EXIT_FAULT
+
+    def run_active(self, publish):
+        try:
             self.load_budget()
-            self.wait_out_hard_stop()
-            self.start()
+            self.wait_out_hard_stop(publish)
+            start_with_timestamp_retry(self)
             while True:
                 if self.stopping():
                     raise Stop(EXIT_STOPPED, "stop requested")
-                self.guarded_step()
+                with tolerate_timestamp(self.log):
+                    if self.guarded_step():
+                        publish()
                 self.clock.sleep(self.cfg.loop_ms / 1000)
         except Stop as s:
             return self.shutdown(s)
+        except TimestampError as e:
+            return self.shutdown(Stop(EXIT_CLOCK_SKEW, e.message))
         except Exception as e:
             return self.shutdown(Stop(EXIT_FAULT, "unexpected error", error=f"{type(e).__name__}: {e}"))
 
     def utc_day(self, at_ms=None):
         return datetime.fromtimestamp((self.clock.now_ms() if at_ms is None else at_ms) / 1000, tz=timezone.utc).date().isoformat()
 
-    def wait_out_hard_stop(self):
+    def wait_out_hard_stop(self, publish):
         state = self.read_state()
         today = self.utc_day()
         if state is None or state.get("day") != today or not state.get("stopped_since_ms"):
@@ -131,6 +165,7 @@ class Maker:
             if self.stopping():
                 raise Stop(EXIT_STOPPED, "stop requested")
             self.beat()
+            publish()
             if self.clock.now_ms() >= next_state:
                 next_state = self.clock.now_ms() + self.cfg.state_every_ms
                 self.log("mode", mode="stopped", since_ms=state["stopped_since_ms"], day=today)
@@ -157,6 +192,10 @@ class Maker:
                 raise Stop(EXIT_FAULT, "the timer could not be armed")
             try:
                 self.arm(self.clock.now_ms())
+            except TimestampError as e:
+                if e.clock_skew:
+                    raise
+                e.report(self.log)
             except Refusal as r:
                 if r.status in (404, 405):
                     raise Stop(EXIT_CONFIG, "the exchange has no cancel-after timer, and the owner made it a hard gate", status=r.status) from r
@@ -169,7 +208,7 @@ class Maker:
         if orders:
             self.log("leftovers", orders=[o.id for o in orders])
             self.client.cancel_all()
-            if not self.settle():
+            if not self.settle(starting=True):
                 raise Stop(EXIT_FAULT, "leftover orders did not go")
         if self.cfg.dead_man == "paper":
             self.clock.sleep(self.cfg.loop_ms / 1000)
@@ -196,7 +235,7 @@ class Maker:
             if r.status in (502, 503):
                 self.log("arm_unanswered", status=r.status, code=r.code, op=body["op"]["id"])
                 return
-            if r.status in (404, 405, 429):
+            if r.status in (404, 405, 429) or isinstance(r, TimestampError):
                 raise
             raise Stop(EXIT_FAULT, "the timer was refused", status=r.status, code=r.code) from r
         if not isinstance(timer, dict) or timer.get("state") != "armed" or not isinstance(timer.get("arm"), int) or not isinstance(timer.get("deadline"), int):
@@ -208,10 +247,20 @@ class Maker:
         self.log("armed", arm=self.arm_no, deadline_ms=self.deadline_ms)
 
     def timer_step(self, now):
-        if self.pending_arm is not None or now >= self.next_arm_ms:
-            self.arm(now)
+        try:
+            if self.pending_arm is not None or now >= self.next_arm_ms:
+                self.arm(now)
+        except TimestampError as e:
+            if not e.clock_skew:
+                self.check_timer_margin(timestamp_error=e)
+            raise
+        self.check_timer_margin()
+
+    def check_timer_margin(self, *, timestamp_error=None):
         left = self.deadline_ms - self.clock.now_ms()
         if left < self.cfg.rearm_margin_ms:
+            if timestamp_error is not None:
+                timestamp_error.report(self.log)
             raise Stop(EXIT_FAULT, "the timer was not re-armed in time", deadline_ms=self.deadline_ms, left_ms=left)
 
     def guarded_step(self):
@@ -220,6 +269,9 @@ class Maker:
             self.step()
             self.strikes = 0
             self.unavailable_since = None
+            return self.paused_for is None
+        except TimestampError:
+            raise
         except Refusal as r:
             self.on_refusal(r)
         except TransportError as e:
@@ -253,6 +305,8 @@ class Maker:
         if self.live or (self.unknown_place and (now == self.unavailable_since or not first_loss)):
             try:
                 self.pull("exchange_unavailable")
+            except TimestampError:
+                raise
             except (Refusal, TransportError) as e:
                 self.log("pull_failed", why=str(e))
         bound = self.cfg.max_unavailable_ms if self.cfg.dead_man == "exchange" else self.cfg.host_max_unavailable_ms
@@ -582,6 +636,9 @@ class Maker:
                 self.day["faucet"] = 0
             if r.retry_after is not None:
                 self.day["faucet_retry_ms"] = now + max(FAUCET_SETTLE_MS, r.retry_after * 1000)
+            if isinstance(r, TimestampError):
+                self.save_day()
+                raise
         except TransportError as e:
             self.log("faucet_unanswered", why=str(e))
         self.next_state_ms = 0
@@ -870,13 +927,17 @@ class Maker:
         self.hold(q.side, q.level, self.cfg.place_hold_ms)
         return True
 
-    def settle(self):
+    def settle(self, *, starting=False):
         end = self.clock.now_ms() + self.cfg.settle_ms
         while self.clock.now_ms() < end:
             self.beat()
             try:
                 orders = self.client.open_orders()
             except (Refusal, TransportError) as e:
+                if isinstance(e, TimestampError):
+                    if starting or e.clock_skew:
+                        raise
+                    e.report(self.log)
                 self.log("settle_read_failed", why=str(e))
                 self.clock.sleep(1)
                 continue
@@ -886,6 +947,10 @@ class Maker:
                 try:
                     self.client.cancel_all()
                 except (Refusal, TransportError) as e:
+                    if isinstance(e, TimestampError):
+                        if starting or e.clock_skew:
+                            raise
+                        e.report(self.log)
                     self.log("cancel_all_failed", why=str(e))
             self.clock.sleep(max(self.seal_ms, 200) / 1000)
         return False
@@ -893,6 +958,7 @@ class Maker:
     def shutdown(self, stop):
         self.log("stopping", reason=stop.reason, exit=stop.exit_code, **stop.fields)
         sent = False
+        code = stop.exit_code
         for attempt in range(3):
             try:
                 self.client.cancel_all()
@@ -900,14 +966,26 @@ class Maker:
                 break
             except Refusal as r:
                 self.log("cancel_all_failed", status=r.status, code=r.code, outcome=r.outcome)
+                if isinstance(r, TimestampError):
+                    r.report(self.log)
+                    if r.clock_skew:
+                        code = EXIT_CLOCK_SKEW
+                        break
+                    self.clock.sleep(1)
+                    continue
                 if r.status != 429 and r.outcome != "not_applied":
                     break
                 self.clock.sleep(min(5, r.retry_after if r.retry_after is not None else 2 ** attempt))
             except TransportError as e:
                 self.log("cancel_all_failed", why=str(e))
                 break
-        clean = self.settle()
-        code = stop.exit_code
+        try:
+            clean = self.settle()
+        except TimestampError as e:
+            e.report(self.log)
+            clean = False
+            if e.clock_skew:
+                code = EXIT_CLOCK_SKEW
         if not clean and code == EXIT_STOPPED:
             code = EXIT_FAULT
         timer = "left armed: it lapses and cancels anything left" if self.deadline_ms is not None else "never armed"

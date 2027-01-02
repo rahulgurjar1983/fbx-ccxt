@@ -1,10 +1,11 @@
-from ..client import Refusal, TransportError
+from ..client import Refusal, TimestampError, TransportError
+from .bot import EXIT_CLOCK_SKEW
 
 SWEPT = 0
 NOT_SWEPT = 3
 
 
-def sweep(client, clock, log, bound_ms):
+def sweep(client, clock, log, bound_ms, *, starting=False):
     end = clock.now_ms() + bound_ms
     ask = True
     while True:
@@ -18,6 +19,13 @@ def sweep(client, clock, log, bound_ms):
                 log("swept", no_open_orders=True)
                 return SWEPT
             ask = any(not o.queued for o in left)
+        except TimestampError as e:
+            if starting:
+                raise
+            e.report(log)
+            if e.clock_skew:
+                log("not_swept", why=e.message)
+                return EXIT_CLOCK_SKEW
         except (Refusal, TransportError) as e:
             log("sweep_failed", why=str(e))
         if clock.now_ms() >= end:

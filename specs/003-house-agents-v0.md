@@ -41,11 +41,11 @@ USDT. Test money only. Run by the operator."
 | Stale data | No outside price, `outside_reason` set, outside older than 30 s, no reference or band, or fewer than a full lookback of samples: no order, a log line names the reason. | No reference or band: cancel all. |
 | Own orders | Holds no resting order. | Never places a bid at or above its own ask or the reverse; a queued cancel blocks the new quote until the old order is gone. |
 | Timing | Each minute it acts at a second drawn by `random.Random(f"{seed}:{minute}")` in `[min_offset_s, max_offset_s]` (3 to 57). A different `seed` gives a different sequence, so the house agents do not act in the same batch. | Same. |
-| Errors | Any refusal or transport error counts; 5 in a row: cancel all, confirm none open, exit 3. A 429 waits `Retry-After` (at most 30 s). A success resets the count. | Same. |
+| Errors | Refusals and transport errors count; 5 in a row: cancel all, confirm none open, exit 3. A 429 waits `Retry-After` (at most 30 s). A success resets the count. Section 7 handles timestamp refusals. | Same. |
 | Faucet | Claimed when USDT available is under 500; the day's baseline moves by the claim. | Same. |
 | Stop | SIGTERM or the stop file: cancel all, wait until none is open, exit 0. Exit 2 is a bad setting. | Same. |
 | Dry run | `--dry-run`: reads public prices only, no key; prints each order it would send as a JSON line `would_place`, sends none. | Same. |
-| Status | `--status` from the state file: `active`, or `stopped since <UTC time>`; exit 0, 11, 12 (no state for today), as the maker's. | Same. |
+| Status | `--status` reads the state file and checks liveness and freshness as in section 7. | Same. |
 | Logs | JSON lines on standard output, no secret. | Same. |
 
 Neither agent arms the exchange's cancel-after timer. Momentum holds no resting order. The reverter
@@ -114,3 +114,11 @@ position bound, re-quote on a move, the day's lot cap, loss stop, no reference c
 orders cancelled; two seeds choose different seconds and the same seed the same; the example
 settings load; the units match the maker's apart from names; the momentum-cannot-reach-reverter
 inequality; `--status`.
+
+## 7. Late signed requests and live status (2027-01-03)
+
+Status: plan. Class B. Both agents use plan 2 section 12's signed retry and clock check, including
+exit 5 on clock skew. Each publishes a status timestamp after a successful tick, including while
+waiting out a loss stop. With a live, fresh state, `--status` keeps `active` (0) and
+`stopped since <UTC time>` (11). No state today stays 12. A stopped process or stale status exits
+13. Both units use the maker's restart delays and daily start limit.

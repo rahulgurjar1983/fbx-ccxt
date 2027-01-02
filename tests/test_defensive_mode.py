@@ -4,6 +4,7 @@ import json
 import os
 import re
 import unittest
+from unittest.mock import patch
 
 from fakes import MID, SATS_PER_LOT
 from test_operating_profile import EXAMPLE, events, moved, rig_for
@@ -218,16 +219,24 @@ class Status(unittest.TestCase):
 
     def test_the_command_line_prints_the_status_and_exits_with_its_code(self):
         rig = rig_for(self)
+
+        def read_status():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), patch("fbx_ccxt.maker.__main__.SystemClock", return_value=rig.clock):
+                code = main(["--config", self.config(rig), "--status"])
+            return out.getvalue().strip(), code
+
+        def read_yesterdays_state():
+            with open(rig.cfg.state_file, encoding="utf-8") as f:
+                state = json.load(f)
+            state["day"] = "2000-01-01"
+            with open(rig.cfg.state_file, "w", encoding="utf-8") as f:
+                json.dump(state, f)
+            self.assertEqual(read_status(), ("no state for today", 12))
+
+        rig.at(5, read_yesterdays_state)
         self.assertEqual(rig.run(10), EXIT_STOPPED)
-        with open(rig.cfg.state_file, encoding="utf-8") as f:
-            state = json.load(f)
-        state["day"] = "2000-01-01"
-        with open(rig.cfg.state_file, "w", encoding="utf-8") as f:
-            json.dump(state, f)
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            code = main(["--config", self.config(rig), "--status"])
-        self.assertEqual((out.getvalue().strip(), code), ("no state for today", 12))
+        self.assertEqual(read_status(), ("stopped", 13))
 
 
 def load_example(**changes):
