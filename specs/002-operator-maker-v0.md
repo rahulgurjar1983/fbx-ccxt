@@ -228,6 +228,7 @@ limit is not used up. Exit 3 restarts as before.
 The `state` and `day_end` lines carry `mode` and `mode_since_ms`. `python3 -m fbx_ccxt.maker --config
 FILE --status` reads `day.json` and prints one line, `quoting normally`, `defensive since <UTC
 time>` or `stopped since <UTC time>`, with exit code 0, 10 or 11; 12 means no state for today.
+Section 12 adds the process and freshness checks.
 
 **Rollover.** A new UTC day makes a new day record (loss baseline from the new day's balances), so
 normal quoting returns by itself in a running bot, with a `mode` `normal` line.
@@ -320,3 +321,33 @@ with one lot at 48 bp on the adding side; a nearer resting order is replaced; th
 the price; the cap of extra lots withdraws the side; 0 extra lots restores section 9; the collar
 clips the price; absent keys equal the defaults; the example settings state the keys; load refuses
 bad values; the hard stop still cancels the far order.
+
+## 12. Late signed requests and live status (2027-01-03)
+
+Status: plan. Class B. A late signed request on the pilot stopped a healthy maker and left the
+book waiting for the service's accumulated restart delay.
+
+**Signed requests.** On 401 `timestamp`, retry twice through the signed rate budget. Sign the same
+request body with the current time and a new nonce. The [pilot API docs](https://pilot.fbatchex.com/docs.md)
+give a 5 s window and say that a repeated order with the same `client_id` returns its original
+answer. After three refusals, read the public `GET /v1/markets` Date and log exchange minus local
+time in whole seconds, using the local midpoint of the request. Stop with exit 5 and
+`clock skew of N s` when the absolute difference exceeds 5 s. Within the window, or if Date
+is unavailable, leave the refused operation and continue. Keep the cancel-after margin check
+when a timer re-arm cannot be confirmed.
+
+**Status.** The live bot holds a local [flock](https://docs.python.org/3/library/fcntl.html#fcntl.flock)
+next to its day file and publishes a status timestamp
+at most once a minute after a successful quote cycle or while waiting out a hard loss stop. An
+unheld lock means `stopped`. A status timestamp over 120 s old means `stale since <UTC time>`.
+Both exit 13. A live bot without state for today still exits 12. The live day modes keep exits
+0, 10 and 11.
+
+**Restarts.** The [systemd.service manual](https://www.freedesktop.org/software/systemd/man/255/systemd.service.html)
+documents stepped restarts on systemd 255. Keep five exponential steps and the 30-start daily
+limit. Set the first delay to 15 s and cap it at 60 s after cleanup. The cap applies even with an
+accumulated counter and requires only directives supported on systemd 255.
+
+**Checks.** `python3 -m unittest discover -s tests -p test_timestamp_status.py -v` checks one order,
+fresh signing, the bounded retries and Date probe, the clock-skew stop, stale and stopped status,
+and the three service files.
